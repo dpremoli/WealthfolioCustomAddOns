@@ -52,6 +52,8 @@ export interface StoredActivity {
   /** Account currency per unit of `currency`, as sent. */
   fxRate?: number | null;
   comment: string | null;
+  /** As sent (a refund's `REFUND`, say). */
+  subtype?: string | null;
 }
 
 export interface ImportCall {
@@ -231,6 +233,15 @@ export class FakeWealthfolio {
     return [...securities, ...wallets];
   }
 
+  /** Wealthfolio 3.13 refuses a DEPOSIT into a credit card account (a CREDIT or a transfer is accepted). */
+  private creditCardRule(a: ActivityImport): string | null {
+    const acc = this.accounts.find((x) => x.id === a.accountId);
+    if (acc?.accountType === "CREDIT_CARD" && a.activityType === "DEPOSIT") {
+      return "Invalid data: DEPOSIT activities are not supported for credit card accounts";
+    }
+    return null;
+  }
+
   /** The account's cash in `currency` (its own currency by default). */
   cash(accountId: string, currency = this.currencyOf(accountId)): number {
     const base = this.currencyOf(accountId);
@@ -403,7 +414,7 @@ export class FakeWealthfolio {
     const stored = this.storedKeys();
     const firstInBatch = new Map<string, number>();
     checked.forEach((a, i) => {
-      const why = this.policy(a);
+      const why = this.creditCardRule(a) ?? this.policy(a);
       if (why) {
         a.isValid = false;
         a.errors = { general: [why] };
@@ -448,6 +459,7 @@ export class FakeWealthfolio {
         currency: minor ? minor.major : (a.currency ?? "GBP"),
         fxRate: num(a.fxRate),
         comment: a.comment ?? null,
+        subtype: (a as ActivityImport & { subtype?: string }).subtype ?? null,
       });
       this.stored.set(a.accountId, list);
     }

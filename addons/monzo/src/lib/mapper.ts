@@ -212,6 +212,16 @@ export function legacyActivity(
   };
 }
 
+/**
+ * A row for a credit card account. Wealthfolio 3.13 refuses a `DEPOSIT` there ("DEPOSIT activities
+ * are not supported for credit card accounts"); money coming back onto a card is a credit, filed
+ * as a refund like the card's other refunds, which reduces spending instead of counting as income.
+ */
+export function forCreditCard(a: ActivityImport): ActivityImport {
+  if (a.activityType !== DEPOSIT) return a;
+  return { ...a, activityType: CREDIT, subtype: a.subtype ?? "REFUND" };
+}
+
 export function mapTransactionToActivity(
   tx: MonzoTransaction,
   wealthfolioAccountId: string,

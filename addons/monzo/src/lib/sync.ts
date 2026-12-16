@@ -53,6 +53,7 @@ import {
   isPending,
   isPotTransfer,
   isSavingsMove,
+  forCreditCard,
   mapTransactionToActivity,
   tallyByCategory,
 } from "./mapper";
@@ -182,8 +183,14 @@ export async function importNew(
   const store = jsonStore(ctx.api.storage);
   const refused = await loadRefused(ctx.api.storage, KEY_REFUSED);
   // The rows refused earlier are reconciled and sent again with the new ones, once each.
-  const rows = pendingRows(refused, accountId, desired);
+  let rows = pendingRows(refused, accountId, desired);
   if (rows.length === 0) return { imported: 0, updated: 0, duplicates: 0, skipped: 0, unsaved: [], refused };
+  // A credit card account (Monzo Flex) takes no DEPOSIT: those rows, refused ones waiting in the
+  // list included, go in as credits.
+  if (rows.some((a) => a.activityType === "DEPOSIT")) {
+    const account = (await ctx.api.accounts.getAll()).find((a) => a.id === accountId);
+    if (account?.accountType === "CREDIT_CARD") rows = rows.map(forCreditCard);
+  }
   const existing = normaliseLegacyCash(await ctx.api.activities.getAll(accountId));
   const reconciled = reconcileWithLedger(
     rows,

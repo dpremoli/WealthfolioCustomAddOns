@@ -236,3 +236,26 @@ export async function matchWithCashIsa(
     return { linked: 0, ambiguous: [], failed: [(err as Error).message] };
   }
 }
+
+/** A row's comment for money Monzo moved off Flex after a refund there (see `isFlexRefund`). */
+const RETURNED_FROM_FLEX = /(?:^|\| |Note: )returned from flex\b/i;
+
+/**
+ * Links the stored "Returned from Flex" pairs (a debit on Flex, a credit on a current account) as
+ * transfers, converting the ones versions before 2.8.5 stored as a withdrawal (spending) and a
+ * deposit (income). Both halves must say so in their comment. Pairs already linked are left alone.
+ */
+export function linkReturnsFromFlex(
+  ctx: AddonContext,
+  currentAccountIds: string[],
+  flexAccountId: string,
+): Promise<MoveLinkOutcome> {
+  const returned = (r: MoveRow) => RETURNED_FROM_FLEX.test(r.comment ?? "");
+  return linkMovesBetween(ctx, {
+    mine: currentAccountIds,
+    theirs: (a) => a.id === flexAccountId,
+    mineRow: returned,
+    theirRow: returned,
+    windowMs: REFUND_WINDOW_MS,
+  });
+}

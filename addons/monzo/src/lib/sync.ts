@@ -62,7 +62,7 @@ import { MonzoClient, isHistoryRefusal } from "./monzo-client";
 import { accountTypeIssueText, accountTypeIssues } from "./accounts";
 import { ensureMigrated } from "./migrate";
 import { LEGACY_RULE_KEYS, monzoSpendingRules } from "./spending-rules";
-import { flexCreditsOf, linkNote, linkTransfers, matchWithCashIsa } from "./transfers";
+import { flexCreditsOf, linkNote, linkReturnsFromFlex, linkTransfers, matchWithCashIsa } from "./transfers";
 
 export type SyncProgressHandler = (p: SyncProgress<SyncPhaseId>) => void;
 
@@ -543,6 +543,14 @@ async function syncAll(ctx: AddonContext, onProgress: SyncProgressHandler): Prom
   const linkLine = linkNote(await linkTransfers(ctx, imports));
   if (linkLine) log.push(linkLine);
 
+  // "Returned from Flex" pairs stored as spending and income by versions before 2.8.5, or whose
+  // halves came in different syncs.
+  if (flexWfId) {
+    const current = fetched.filter((f) => !flexAccountIds.has(f.monzoAccountId)).map((f) => f.wealthfolioAccountId);
+    const returnsLine = moveLinkNote("Flex", await linkReturnsFromFlex(ctx, current, flexWfId));
+    if (returnsLine) log.push(returnsLine);
+  }
+
   // Savings moves to or from the Trading 212 Cash ISA, when that is in Wealthfolio too: convert
   // each confident pair to a linked transfer. Best effort; rows with no match stay as they are.
   if (savingsIds.size > 0) {
@@ -572,7 +580,8 @@ async function syncAll(ctx: AddonContext, onProgress: SyncProgressHandler): Prom
   onProgress({ phase: "import", message: "Updating spending categories…" });
   const note = spendingRulesNote(
     await syncSpendingRules(ctx, monzoSpendingRules(categoryLabels), {
-      pruneStale: { addonId: ADDON_ID, storageKey: KEY_RULE_KEYS, legacyKeys: LEGACY_RULE_KEYS },
+      addonId: ADDON_ID,
+      pruneStale: { storageKey: KEY_RULE_KEYS, legacyKeys: LEGACY_RULE_KEYS },
     })
   );
   if (note) log.push(note);

@@ -34,6 +34,7 @@ import type {
   TradableInstrument,
   TransactionItem,
 } from "../types";
+import { ADDON_ID } from "../constants";
 import { Trading212Client, cursorFromNextPage, isUnauthorized, transactionPageParams } from "../lib/t212-client";
 import {
   mapDividendToActivity,
@@ -372,7 +373,7 @@ async function fetchCardActivities(
  * card label in place and re-runs rules over uncategorised activities. Best effort.
  */
 async function categoriseCardSpending(ctx: AddonContext, log: string[]): Promise<void> {
-  const note = spendingRulesNote(await syncSpendingRules(ctx, cardSpendingRules()));
+  const note = spendingRulesNote(await syncSpendingRules(ctx, cardSpendingRules(), { addonId: ADDON_ID }));
   if (note) log.push(note);
 }
 

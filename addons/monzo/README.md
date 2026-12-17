@@ -68,7 +68,8 @@ Monzo, paste its details into the add-on, and connect.
   imported as a `TRANSFER_OUT` on the current account and a matching `TRANSFER_IN` on the
   Flex account (same amount and date), so the Flex balance is paid down and the current
   account is no longer overstated. When a Flex purchase is refunded, Monzo moves the money
-  off Flex into the current account ("Refunded (Flex)"); both legs are imported as the same
+  off Flex into the current account ("Refunded (Flex)", or a "Flex" row with the note "Returned
+  from Flex for …"); both legs are imported as the same
   kind of transfer pair (`TRANSFER_OUT` on Flex, `TRANSFER_IN` on the current account). Each
   pair is linked as an internal transfer through Wealthfolio's transfer API, so neither side
   counts as income or spending. Monzo's Flex feed has no row for a repayment, so the Flex side
@@ -77,7 +78,9 @@ Monzo, paste its details into the add-on, and connect.
   The repayment needs the Flex account to be mapped (or chosen on the CSV page); without one
   it is skipped, and the log says so. (With several Flex accounts mapped, repayments are
   credited to the first.) A refund leg whose other half is not in the same
-  sync or import is imported unlinked: link it from Wealthfolio's Activities page.
+  sync or import is imported unlinked: link it from Wealthfolio's Activities page ("Returned from
+  Flex" halves are linked by the next sync once both are there). Versions before 2.8.5 stored
+  "Returned from Flex" pairs as spending and income; a sync turns those into linked transfers.
   Any other money coming back onto the Flex account (a "General" credit, say) is imported as a
   `CREDIT` filed as a refund: Wealthfolio 3.13 refuses a `DEPOSIT` on a credit card account
   ("DEPOSIT activities are not supported for credit card accounts"). A row refused earlier for
@@ -219,6 +222,12 @@ the transactions imported. If you need it to match Monzo, add an opening-balance
 dated just before your first imported transaction. Remove or adjust that deposit if you later
 import the full history (by reconnecting, or from CSV), or the balance will be off by the
 opening amount.
+
+### Upgrading to 2.8.5 (faster category updates)
+
+"Updating spending categories" took longer with every rule (17 seconds for 42 rules), because saving
+a rule makes Wealthfolio run every rule over every activity again and the add-on saved all of them
+on every sync. Now only new or changed rules are saved, followed by one pass over the activities.
 
 ### Upgrading to 2.8.0 (older rules, wrong categories on deposits and transfers)
 

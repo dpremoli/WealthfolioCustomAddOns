@@ -1110,6 +1110,41 @@ describe("runSync Flex transfers", () => {
     expect(t.links).toHaveLength(1);
   });
 
+  // Monzo's other wording for a refund leaving Flex: the "Flex" payee with a note.
+  const returned = (amount: number, category: string, more: Partial<MonzoTransaction> = {}) =>
+    tx({ description: "Flex", notes: "Returned from Flex for Refund from Monzo", amount, category, ...more });
+
+  it("links money returned from Flex as a transfer, and keeps the refund itself on Flex", async () => {
+    const refund = tx({ description: "Refund from Monzo", category: "general", amount: 2090 });
+    const t = setupBoth([returned(2090, "income")], [refund, returned(-2090, "general")]);
+    await runSync(t.ctx);
+    expect(types(t, "wf-cur")).toEqual([["TRANSFER_IN", "20.9"]]);
+    expect(types(t, "wf-flex").map(([type]) => type)).toContain("TRANSFER_OUT");
+    expect(t.links).toHaveLength(1);
+  });
+
+  it("converts and links returned pairs already stored as spending and income, without fetching them again", async () => {
+    const flexLeg = returned(-2090, "general");
+    const curLeg = returned(2090, "income");
+    const t = setupBoth([], []);
+    await importNew(t.ctx, "wf-flex", [{ ...mapTransactionToActivity(flexLeg, "wf-flex"), activityType: "WITHDRAWAL" as never }]);
+    await importNew(t.ctx, "wf-cur", [{ ...mapTransactionToActivity(curLeg, "wf-cur"), activityType: "DEPOSIT" as never }]);
+    // An unrelated deposit and purchase of the same amount are not touched.
+    const pay = tx({ description: "A friend", category: "income", amount: 2090 });
+    await importNew(t.ctx, "wf-cur", [mapTransactionToActivity(pay, "wf-cur")]);
+
+    const result = await runSync(t.ctx);
+    expect(types(t, "wf-flex")).toEqual([["TRANSFER_OUT", "20.9"]]);
+    expect(types(t, "wf-cur")).toEqual([["TRANSFER_IN", "20.9"], ["DEPOSIT", "20.9"]]);
+    expect(t.links).toEqual([[t.activities.get("wf-flex")![0].id, t.activities.get("wf-cur")![0].id]]);
+    expect(result.log!.join("\n")).toMatch(/Moves to and from Flex: 1 linked/);
+
+    // Again, with Monzo serving both rows: nothing is added, changed or linked twice.
+    const again = await runSync(t.ctx);
+    expect(again.imported).toBe(0);
+    expect(t.links).toHaveLength(1);
+  });
+
   it("keeps skipping the repayment when no Flex account is mapped", async () => {
     const t = setupBoth([tx({ amount: -350 }), repayment()], [], false);
     const result = await runSync(t.ctx);

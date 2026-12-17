@@ -1,5 +1,14 @@
-import type { ActivityType, AddonContext, SpendCategory, SpendCategoryKind } from "@wealthfolio/addon-sdk";
+import type {
+  ActivityType,
+  AddonContext,
+  CategorizationRule,
+  CategorizationRuleInput,
+  SpendCategory,
+  SpendCategoryKind,
+} from "@wealthfolio/addon-sdk";
 import { jsonStore } from "./storage";
+
+type SpendingAPI = NonNullable<AddonContext["api"]["spending"]>;
 
 /**
  * One categorisation rule an add-on wants in Wealthfolio's Spending module: activities
@@ -22,7 +31,7 @@ export interface SpendingRuleSpec {
 }
 
 export interface SpendingRulesOutcome {
-  /** Rules created or updated. */
+  /** Rules in place: created, updated, or already as wanted. */
   saved: number;
   /** Rules skipped because none of their candidate categories exists. */
   unmatched: string[];
@@ -67,11 +76,17 @@ export function escapeRegex(text: string): string {
  * uncategorised activities so freshly imported ones get their category. Never throws: a
  * host without the Spending API (or a refused permission) only yields an `error`, since
  * categorising is a nicety and must not fail a sync.
+ *
+ * Every `saveRule` makes the host run all rules over all activities again, changed or not, and the
+ * re-run below waits for those passes (42 unchanged rules took 17 seconds). So with `addonId`, the
+ * rules are looked up first (needs the `getRules` permission) and only new or changed ones saved.
  */
 export async function syncSpendingRules(
   ctx: AddonContext,
   specs: SpendingRuleSpec[],
   opts: {
+    /** The add-on's manifest id: lets the rules it already has be recognised (see {@link deriveRuleId}). */
+    addonId?: string;
     /**
      * Also remove the add-on's own rules that this run did not save: a rule from an earlier version,
      * saved under a key the current ones no longer use, would otherwise keep applying.
@@ -80,11 +95,11 @@ export async function syncSpendingRules(
      * the key it is given, so a rule can only be deleted by its original key, which cannot be read
      * back from the id. The keys saved are therefore kept in add-on storage (`storageKey`), and
      * `legacyKeys` lists the keys earlier versions used (for installs that predate that list). The
-     * rules to remove are those keys, minus the ones saved this run, that really exist in
+     * rules to remove are those keys, minus the ones wanted this run, that really exist in
      * `getRules()`; rules with any other id (created elsewhere) are never touched. Needs the
      * `getRules` and `deleteRule` permissions.
      */
-    pruneStale?: { addonId: string; storageKey: string; legacyKeys?: string[] };
+    pruneStale?: { storageKey: string; legacyKeys?: string[] };
   } = {},
 ): Promise<SpendingRulesOutcome> {
   const out: SpendingRulesOutcome = { saved: 0, unmatched: [], categorised: 0 };
@@ -92,6 +107,7 @@ export async function syncSpendingRules(
   if (!spending) return { ...out, error: "Wealthfolio's Spending API is not available." };
   try {
     const categories = await spending.getCategories();
+    const lookup = opts.addonId ? await lookUpRules(spending) : undefined;
     const savedKeys = new Set<string>();
     for (const spec of specs) {
       const category = pickSpendCategory(categories, spec.kind, spec.categories);
@@ -99,7 +115,7 @@ export async function syncSpendingRules(
         out.unmatched.push(spec.name);
         continue;
       }
-      await spending.saveRule({
+      const rule: CategorizationRuleInput = {
         ruleKey: spec.ruleKey,
         name: spec.name,
         pattern: spec.pattern,
@@ -108,11 +124,15 @@ export async function syncSpendingRules(
         categoryId: category.categoryId,
         activityType: spec.activityType,
         priority: spec.priority ?? 0,
-      });
+      };
+      const current = opts.addonId ? await findRule(lookup?.rules, opts.addonId, spec.ruleKey) : undefined;
+      if (!current || !isSameRule(current, rule)) await spending.saveRule(rule);
       savedKeys.add(spec.ruleKey);
       out.saved++;
     }
-    if (opts.pruneStale) await pruneStaleRules(ctx, spending, opts.pruneStale, savedKeys, out);
+    if (opts.pruneStale && opts.addonId && lookup) {
+      await pruneStaleRules(ctx, spending, { ...opts.pruneStale, addonId: opts.addonId, lookup }, savedKeys, out);
+    }
     out.categorised = await spending.rerunRules(true);
   } catch (err) {
     out.error = describeSpendingError(err instanceof Error ? err.message : String(err));
@@ -127,16 +147,58 @@ export async function deriveRuleId(addonId: string, ruleKey: string): Promise<st
   return `addon:${addonId}:${hex.slice(0, 24)}`;
 }
 
+interface RuleLookup {
+  /** The add-on's rules by id; undefined when they could not be read. */
+  rules?: ReadonlyMap<string, CategorizationRule>;
+  error?: string;
+}
+
+async function lookUpRules(spending: SpendingAPI): Promise<RuleLookup> {
+  try {
+    return { rules: new Map((await spending.getRules()).map((r) => [r.id, r])) };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** The stored rule for `ruleKey`, or undefined when there is none or it cannot be told (then it is saved). */
+async function findRule(
+  rules: RuleLookup["rules"],
+  addonId: string,
+  ruleKey: string,
+): Promise<CategorizationRule | undefined> {
+  if (!rules || rules.size === 0) return undefined;
+  try {
+    return rules.get(await deriveRuleId(addonId, ruleKey));
+  } catch {
+    return undefined; // no crypto over plain http: saving explains that to the user
+  }
+}
+
+/** Whether saving `want` over `have` would change nothing. */
+function isSameRule(have: CategorizationRule, want: CategorizationRuleInput): boolean {
+  return (
+    have.name === want.name &&
+    have.pattern === want.pattern &&
+    have.matchType === want.matchType &&
+    have.kind === want.kind &&
+    have.categoryId === want.categoryId &&
+    (have.activityType ?? null) === (want.activityType ?? null) &&
+    (have.accountId ?? null) === (want.accountId ?? null) &&
+    (have.priority ?? 0) === (want.priority ?? 0)
+  );
+}
+
 /**
  * Deletes the rules this add-on saved under a key it no longer uses: the remembered keys plus
- * `legacyKeys`, minus `savedKeys`, whose derived id is really in `getRules()`. Remembers the keys
+ * `legacyKeys`, minus `savedKeys`, whose derived id is really among the add-on's rules. Remembers the keys
  * saved this run (plus any whose delete failed, to try again, or all the old ones if the lookup
  * failed, so none is lost).
  */
 async function pruneStaleRules(
   ctx: AddonContext,
-  spending: NonNullable<AddonContext["api"]["spending"]>,
-  cfg: { addonId: string; storageKey: string; legacyKeys?: string[] },
+  spending: SpendingAPI,
+  cfg: { addonId: string; storageKey: string; legacyKeys?: string[]; lookup: RuleLookup },
   savedKeys: ReadonlySet<string>,
   out: SpendingRulesOutcome,
 ): Promise<void> {
@@ -152,7 +214,8 @@ async function pruneStaleRules(
   try {
     const candidates = new Set([...stored, ...(cfg.legacyKeys ?? [])]);
     savedKeys.forEach((k) => candidates.delete(k));
-    const existing = new Set((await spending.getRules()).map((r) => r.id));
+    const existing = cfg.lookup.rules;
+    if (!existing) throw new Error(cfg.lookup.error);
     remember = new Set(savedKeys);
     for (const key of candidates) {
       if (!existing.has(await deriveRuleId(cfg.addonId, key))) continue; // not there: nothing to remove

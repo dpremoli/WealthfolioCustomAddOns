@@ -1,7 +1,7 @@
 {
   "id": "trading212-addon",
   "name": "Trading 212 Sync",
-  "version": "2.6.5",
+  "version": "2.6.6",
   "description": "Sync your Trading 212 investment account (trades, dividends, deposits, withdrawals, fees and interest) into Wealthfolio, directly from the Trading 212 API.",
   "author": "dpremoli",
   "license": "GPL-3.0-only",
@@ -65,7 +65,7 @@
     },
     {
       "category": "spending",
-      "functions": ["getCategories", "saveRule", "rerunRules"],
+      "functions": ["getCategories", "getRules", "saveRule", "rerunRules"],
       "purpose": "When card extraction is on, create rules that file Trading 212 card spending under the matching Wealthfolio spending categories"
     },
     {

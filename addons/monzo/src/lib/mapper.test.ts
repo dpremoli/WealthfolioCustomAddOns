@@ -353,6 +353,8 @@ describe('Flex <-> current account transfers', () => {
     expect(isFlexRefund({ ...refundIn, description: 'ASOS', notes: 'refunded (flex)' })).toBe(true);
     expect(isFlexRefund({ ...refundIn, description: '', merchant: { name: 'Refunded (Flex)' } })).toBe(true);
     expect(isFlexRefund({ ...refundIn, description: 'Refunded by ASOS' })).toBe(false);
+    expect(isFlexRefund({ ...refundIn, description: 'Flex', notes: 'Returned from Flex for Refund from Monzo' })).toBe(true);
+    expect(isFlexRefund({ ...refundIn, description: 'ASOS', notes: 'Shoes I returned from Flex' })).toBe(false);
     expect(isFlexRefund({ ...refundIn, description: 'Flex' })).toBe(false);
   });
 

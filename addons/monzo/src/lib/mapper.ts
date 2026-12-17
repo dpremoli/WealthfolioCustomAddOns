@@ -72,11 +72,11 @@ export function isFlexRepaymentDebit(tx: MonzoTransaction): boolean {
   return tx.amount < 0 && isFlexRepayment(tx);
 }
 
-const FLEX_REFUND = /refunded\s*\(flex\)/i;
+const FLEX_REFUND = /refunded\s*\(flex\)|^\s*returned from flex\b/i;
 
 /**
  * One leg of a refunded Flex purchase. Monzo moves the refunded money off the Flex account
- * ("Refunded (Flex)") and into the current account, a debit on Flex and a credit on the
+ * ("Refunded (Flex)", or a note "Returned from Flex for …") and into the current account, a debit on Flex and a credit on the
  * current account. Both are transfers between the user's own accounts, not income or spending.
  */
 export function isFlexRefund(tx: MonzoTransaction): boolean {

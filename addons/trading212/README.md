@@ -338,6 +338,13 @@ never a separate fee.
 
 ---
 
+## Upgrading to 2.6.6
+
+- **Card syncs finish sooner.** Saving a categorisation rule makes Wealthfolio run every rule over
+  every activity again, and the add-on saved all of its rules on every sync. It now saves only the
+  ones that changed, which needs one more Spending permission, `getRules` (it lists the add-on's own
+  rules); Wealthfolio asks you to approve it when you update.
+
 ## Upgrading to 2.6.5
 
 - **Shares priced in pence no longer cost a hundredth in another currency's account.** A London

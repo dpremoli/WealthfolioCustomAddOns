@@ -81,7 +81,7 @@ describe("deriveRuleId", () => {
 
 describe("syncSpendingRules pruneStale", () => {
   const KEYS = "test_rule_keys";
-  const PRUNE = { pruneStale: { addonId: "test-addon", storageKey: KEYS, legacyKeys: ["legacy-x", "legacy-y"] } };
+  const PRUNE = { addonId: "test-addon", pruneStale: { storageKey: KEYS, legacyKeys: ["legacy-x", "legacy-y"] } };
   const spec = { ruleKey: "g", name: "Monzo: Groceries", pattern: "x", kind: "expense" as const, categories: ["groceries"] };
   const rule = (id: string, name: string) => ({ id, name, pattern: "x", matchType: "regex", kind: "expense", categoryId: "c", priority: 0 });
 
@@ -152,7 +152,7 @@ describe("syncSpendingRules pruneStale", () => {
 
   it("never removes a rule it just saved, nor one created elsewhere, and does not call delete for keys the host does not hold", async () => {
     const h = host({ keys: ["g"], foreign: ["monzo_fb_groceries", "addon:other-addon:abcdef"], stored: ["g", "gone"] });
-    const out = await syncSpendingRules(h.ctx, [{ ...spec }], { pruneStale: { ...PRUNE.pruneStale, legacyKeys: ["g", "legacy-x"] } });
+    const out = await syncSpendingRules(h.ctx, [{ ...spec }], { ...PRUNE, pruneStale: { ...PRUNE.pruneStale, legacyKeys: ["g", "legacy-x"] } });
     expect(h.deleteRule).not.toHaveBeenCalled();
     expect(out.removed).toBe(0);
     expect(h.rules.map((r) => r.id)).toEqual([hostId("g"), "monzo_fb_groceries", "addon:other-addon:abcdef"]);
@@ -198,5 +198,64 @@ describe("syncSpendingRules pruneStale", () => {
     const retry = await syncSpendingRules(h.ctx, [spec], PRUNE);
     expect(retry.removed).toBe(1);
     expect(h.stored()).toEqual(["g"]);
+  });
+});
+
+describe("syncSpendingRules saves only what changed", () => {
+  const ID = "test-addon";
+  const specs = [
+    { ruleKey: "g", name: "Groceries", pattern: "x", kind: "expense" as const, categories: ["groceries"], activityType: "WITHDRAWAL" as ActivityType },
+    { ruleKey: "r", name: "Restaurants", pattern: "y", kind: "expense" as const, categories: ["restaurants"] },
+  ];
+
+  /** A host that keeps rules as Wealthfolio does, with `null` for the fields a rule leaves out. */
+  function host() {
+    const rules = new Map<string, Record<string, unknown>>();
+    const spending = {
+      getCategories: async () => CATEGORIES,
+      getRules: vi.fn(async () => [...rules.values()]),
+      saveRule: vi.fn(async ({ ruleKey, ...r }: { ruleKey: string; activityType?: string }) => {
+        const id = hostId(ruleKey, ID);
+        rules.set(id, { ...r, id, activityType: r.activityType ?? null, accountId: null });
+        return rules.get(id);
+      }),
+      rerunRules: vi.fn(async () => 3),
+    };
+    return { ctx: { api: { spending } } as unknown as AddonContext, spending, rules };
+  }
+
+  it("saves nothing when every rule is already as wanted, and still re-runs once", async () => {
+    const h = host();
+    await syncSpendingRules(h.ctx, specs, { addonId: ID });
+    expect(h.spending.saveRule).toHaveBeenCalledTimes(2);
+    h.spending.saveRule.mockClear();
+    h.spending.rerunRules.mockClear();
+    const again = await syncSpendingRules(h.ctx, specs, { addonId: ID });
+    expect(h.spending.saveRule).not.toHaveBeenCalled();
+    expect(h.spending.rerunRules).toHaveBeenCalledTimes(1);
+    expect(again).toEqual({ saved: 2, unmatched: [], categorised: 3 });
+  });
+
+  it.each([
+    ["pattern", "other"],
+    ["categoryId", "c-other"],
+    ["activityType", "DEPOSIT"],
+    ["accountId", "acc-1"],
+    ["priority", 5],
+  ])("saves just the rule whose %s differs", async (field, value) => {
+    const h = host();
+    await syncSpendingRules(h.ctx, specs, { addonId: ID });
+    h.rules.get(hostId("g", ID))![field] = value;
+    h.spending.saveRule.mockClear();
+    await syncSpendingRules(h.ctx, specs, { addonId: ID });
+    expect(h.spending.saveRule.mock.calls.map(([r]) => r.ruleKey)).toEqual(["g"]);
+  });
+
+  it("saves every rule when the existing ones cannot be read", async () => {
+    const h = host();
+    h.spending.getRules.mockRejectedValue(new Error("permission denied"));
+    const out = await syncSpendingRules(h.ctx, specs, { addonId: ID });
+    expect(h.spending.saveRule).toHaveBeenCalledTimes(2);
+    expect(out.error).toBeUndefined();
   });
 });

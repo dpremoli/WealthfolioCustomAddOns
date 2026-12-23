@@ -3,7 +3,7 @@ import { defineConfig } from "@playwright/test";
 export default defineConfig({
   testDir: "src",
   testMatch: "**/*.spec.ts",
-  globalSetup: "./src/pull-image.ts",
+  globalSetup: ["./src/pull-image.ts", "./src/build-contract-addon.ts"],
   // Each spec file starts its own throwaway host, so two files can run side by side.
   workers: 2,
   retries: 0,

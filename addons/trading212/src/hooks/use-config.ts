@@ -309,7 +309,19 @@ export function activeCardAccountId(
   conn: T212Connection,
   settings: Pick<T212Settings, "extractCard"> | null | undefined,
 ): string | undefined {
-  return settings?.extractCard && connectionKind(conn) !== "isa" ? conn.cardAccountId : undefined;
+  return cardEnabled(conn, settings) ? conn.cardAccountId : undefined;
+}
+
+/**
+ * Whether card spending is synced for this connection: its own choice (Edit panel) when it made
+ * one, else the shared setting. Never for a Stocks ISA.
+ */
+export function cardEnabled(
+  conn: Pick<T212Connection, "kind" | "name" | "card">,
+  settings: Pick<T212Settings, "extractCard"> | null | undefined,
+): boolean {
+  if (connectionKind(conn) === "isa") return false;
+  return conn.card ?? settings?.extractCard === true;
 }
 
 export async function getSyncState(

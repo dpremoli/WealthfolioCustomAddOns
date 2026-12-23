@@ -71,17 +71,17 @@ approve the network hosts.
 ### 3. Connect & sync
 
 1. Open **Trading 212** in the sidebar → **Settings**.
-2. Under **Connection**, pick **Live** or **Demo** and click **Save settings**. (Shared by
-   every account.)
-3. Under **Add account**, pick the type (**Invest** or **Stocks ISA** — this sets the
+2. Under **Add account**, pick **Live** or **Demo** (shared by every account; later it is under
+   **Options**).
+3. Pick the type (**Invest** or **Stocks ISA** — this sets the
    account name, which you can edit), choose a **Sync mode** (see below), then enter that
    account's **API key ID** and **API secret** and click **Add account**. The credentials
    are checked against Trading 212 first. A Wealthfolio **securities** account is created
    automatically in the chosen mode. Repeat to add more keys — each Trading 212 account has
    its own key.
-4. Go back to the dashboard and click **Sync All**.
+4. Go back to the dashboard and click **Sync now**.
 
-To rotate a key, use **Update key** on the account row in Settings (**Add credentials** on a flagged one): the new key ID + secret
+To rotate a key, use **Edit** on the account row in Settings: the new key ID + secret
 are verified before they replace the stored ones.
 
 > **Sync mode (per account, chosen at setup):**
@@ -91,7 +91,7 @@ are verified before they replace the stored ones.
 >   walks back year by year and can take a few minutes). Best for performance tracking.
 >
 > The mode is fixed when the account is created — the add-on can't change it afterwards.
-> To switch, change the account's tracking mode in Wealthfolio, then **Sync All**: the
+> To switch, change the account's tracking mode in Wealthfolio, then **Sync now**: the
 > add-on detects the change and asks before re-syncing. **Holdings → Transactions** imports
 > the full history and keeps the old snapshots (Wealthfolio ignores them in Transactions mode
 > and uses them again if you switch back; it would not let an add-on delete them anyway).
@@ -100,13 +100,13 @@ are verified before they replace the stored ones.
 > **Automatic sync (on by default):** once an account has been synced once, the add-on
 > refreshes it on its own — about once a day, and whenever Wealthfolio refreshes its
 > portfolio — while the app is open. For **Holdings** accounts this writes one snapshot per
-> day, so your position history builds up without clicking **Sync All**. Snapshots are keyed
+> day, so your position history builds up without clicking **Sync now**. Snapshots are keyed
 > by date, so only a *same-day* re-sync overwrites the day's snapshot. The very first sync of
 > a new account stays manual (a Transactions backfill can take a few minutes). Turn it off
-> under **Settings → Connection → Automatic sync**.
+> under **Settings → Options → Automatic sync**.
 
 > **Card transactions (off by default):** if you use the Trading 212 debit card, turn on
-> **Settings → Connection → Extract card transactions**. The add-on then
+> **Settings → Options → Extract card transactions**. The add-on then
 > creates a dedicated **"&lt;name&gt; Card"** cash account and routes your card spending,
 > refunds and cashback there (instead of mixing them into the investing account), tagging each
 > with the Trading 212 merchant category mapped to a Wealthfolio spending label
@@ -129,7 +129,7 @@ are verified before they replace the stored ones.
 > Wealthfolio's **Update Account** dialog.
 
 > **Monthly interest totals (off by default):** Trading 212 pays interest on cash every day,
-> which adds up to thousands of rows. With **Settings → Connection → Monthly interest totals**
+> which adds up to thousands of rows. With **Settings → Options → Monthly interest totals**
 > on, a Transactions-mode backfill imports one interest row per month (for the months before
 > the backfill; the current month stays daily). It applies to the next full backfill, and
 > switching it never counts interest twice.
@@ -246,7 +246,7 @@ already-imported Trading 212 reference ids, and compares what it fetched with wh
 account already holds (by count, so two genuinely identical same-day rows — say two £50
 deposits — both land instead of being merged by Wealthfolio's content-hash duplicate
 check) — so re-syncing never creates duplicates. Use the
-per-account **Reset sync** button in Settings to force a full re-scan of that account.
+per-account **Reset** button in Settings to force a full re-scan of that account.
 
 ### Rate limits & the 2 MB response cap
 
@@ -337,6 +337,17 @@ never a separate fee.
 - Requests can only reach the hosts declared in the manifest, over HTTPS.
 
 ---
+
+## Upgrading to 2.8.0
+
+- **Edit an account in place.** Settings → **Edit** changes the account type, card syncing and API key
+  without removing the account, which used to lose its sync history.
+- **Card syncs no longer wait out Trading 212's one-minute limit** before their export is read, so a
+  sync that refreshes card spending should finish well under a minute sooner.
+- **Settings are saved as you change them**, connected accounts come first, and adding another account
+  opens on demand. The Cash ISA's CSV import opens on the dashboard itself.
+- **A finished sync that differs from Trading 212 is no longer called failed.** The card lists the
+  differences, which used to be in a tooltip a phone can't show.
 
 ## Upgrading to 2.6.7
 
@@ -487,7 +498,7 @@ On first start v2 migrates automatically (idempotent, nothing to do):
    storage. The old keyring entries are deleted.
 3. **Connections that only had a legacy single API key (no secret) are kept but flagged
    "Needs credentials"** and skipped by sync (and the background scheduler) until you open
-   **Settings → Update key** and enter the key ID + secret. Their sync history is
+   **Settings → Edit** and enter the key ID + secret. Their sync history is
    preserved, so re-entering credentials resumes where they left off.
 4. You can stop and remove the old proxy container.
 

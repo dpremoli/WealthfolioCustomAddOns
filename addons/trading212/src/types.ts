@@ -58,6 +58,9 @@ export interface T212Connection {
   // Linked Wealthfolio CASH account that receives card spending, when card extraction
   // is enabled. Created on the fly the first time the connection syncs with it on.
   cardAccountId?: string;
+  // Card spending for this connection, set in its Edit panel. Absent ⇒ follows the shared
+  // "Extract card transactions" setting. Never applies to a Stocks ISA (no card).
+  card?: boolean;
 }
 
 // Per-connection sync state (stored under t212_sync_{id}).

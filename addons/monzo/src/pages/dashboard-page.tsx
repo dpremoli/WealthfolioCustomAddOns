@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
-import { Button, Card, CardContent, EmptyPlaceholder, Icons } from "@wealthfolio/ui";
+import { AlertFeedback, Button, Card, CardContent, EmptyPlaceholder, Icons } from "@wealthfolio/ui";
 import { addonRoute, jsonStore, relativeTime, type AddonPageProps } from "@wf-addons/kit";
-import { PageShell, SyncActivity, type SyncPhase } from "@wf-addons/kit/ui";
+import { Notice, PageShell, SyncActivity, type SyncPhase } from "@wf-addons/kit/ui";
 import { StatusCard } from "../components/status-card";
 import { ADDON_ID, KEY_LAST_RUN, KEY_LAST_SYNC } from "../constants";
 import { loadAutoSyncError } from "../lib/auto-sync";
@@ -11,8 +11,8 @@ import { useSync } from "../hooks/use-sync";
 import type { SyncPhaseId } from "../types";
 
 const PHASES: SyncPhase<SyncPhaseId>[] = [
-  { phase: "fetch", label: "Fetching", icon: "Download" },
-  { phase: "import", label: "Importing", icon: "Import" },
+  { phase: "fetch", label: "Fetch", icon: "Download" },
+  { phase: "import", label: "Import", icon: "Import" },
   { phase: "done", label: "Done", icon: "CheckCircle" },
 ];
 
@@ -49,6 +49,7 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
 
   const connected = !!status?.connected;
   const canSync = connected && !isSyncing;
+  // Decided from the error text: worth a link to Settings when it is about the connection.
   const needsSettings = /mapping|settings|reconnect|client|approve|connect/i.test(error ?? "");
 
   return (
@@ -58,47 +59,43 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
       description="Sync your Monzo transactions into Wealthfolio."
       actions={
         <>
-          <Button className="flex-1 sm:flex-none" variant="outline" size="lg" onClick={openImport}>
-            <Icons.Import size={16} className="me-1" weight="duotone" />
-            Import CSV
-          </Button>
-          <Button className="flex-1 sm:flex-none" variant="outline" size="lg" onClick={openSettings}>
-            <Icons.Settings size={16} className="me-1" weight="duotone" />
+          <Button className="flex-1 sm:flex-none" variant="outline" onClick={openSettings}>
+            <Icons.Settings size={16} className="me-1" weight="duotone" aria-hidden="true" />
             Settings
           </Button>
-          <Button className="flex-1 sm:flex-none" onClick={sync} disabled={!canSync} size="lg">
-            <Icons.Refresh size={16} className={`me-1 ${isSyncing ? "animate-spin" : ""}`} weight="bold" />
-            {isSyncing ? "Syncing…" : "Sync Now"}
+          <Button className="flex-1 sm:flex-none" variant="outline" onClick={openImport}>
+            <Icons.Import size={16} className="me-1" weight="duotone" aria-hidden="true" />
+            Import CSV
+          </Button>
+          <Button className="flex-1 sm:flex-none" onClick={sync} disabled={!canSync}>
+            {isSyncing ? (
+              <Icons.Spinner size={16} className="me-1 animate-spin" aria-hidden="true" />
+            ) : (
+              <Icons.Refresh size={16} className="me-1" weight="duotone" aria-hidden="true" />
+            )}
+            {isSyncing ? "Syncing…" : "Sync now"}
           </Button>
         </>
       }
     >
       {error && (
-        <Card className="border-destructive">
-          <CardContent className="space-y-2 pt-6 text-sm" role="alert">
-            <div className="flex items-start gap-2">
-              <Icons.AlertTriangle size={18} className="shrink-0 text-destructive" weight="duotone" />
-              <span>{error}</span>
-            </div>
+        <AlertFeedback variant="error" title="Sync failed">
+          <div className="space-y-2">
+            <p>{error}</p>
             {needsSettings && (
-              <button className="text-muted-foreground text-xs underline" onClick={openSettings}>
-                Go to Settings →
-              </button>
+              <Button variant="link" size="sm" className="h-auto px-0" onClick={openSettings}>
+                Open settings
+              </Button>
             )}
-          </CardContent>
-        </Card>
+          </div>
+        </AlertFeedback>
       )}
 
       {autoSyncError && !error && (
-        <Card>
-          <CardContent className="text-muted-foreground flex items-start gap-2 pt-6 text-sm">
-            <Icons.AlertTriangle size={18} className="shrink-0" weight="duotone" />
-            <span>
-              The last automatic sync ({relativeTime(autoSyncError.at)}) failed: {autoSyncError.message}{" "}
-              Press Sync Now to see the details, or check the connection in Settings.
-            </span>
-          </CardContent>
-        </Card>
+        <Notice tone="warning" title="Automatic sync failed">
+          The last automatic sync ({relativeTime(autoSyncError.at)}) failed: {autoSyncError.message}{" "}
+          Press Sync now to see the details, or check the connection in Settings.
+        </Notice>
       )}
 
       <SyncActivity phases={PHASES} isSyncing={isSyncing} progress={progress} steps={steps} />
@@ -107,21 +104,17 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
         <Card>
           <CardContent className="py-10">
             <EmptyPlaceholder
-              icon={
-                <div className="rounded-full bg-muted p-4">
-                  <Icons.Wallet size={28} weight="duotone" />
-                </div>
-              }
+              icon={<Icons.Wallet size={28} weight="duotone" aria-hidden="true" />}
               title="Connect your Monzo account"
-              description="Add your Monzo OAuth client in Settings and link your account to sync transactions into Wealthfolio. Cash accounts are created automatically. You can also import a Monzo CSV export."
+              description="Add your Monzo developer client in Settings and connect your account to sync transactions into Wealthfolio. Cash accounts are created for you. You can also import a Monzo CSV export."
             >
               <div className="mt-4 flex flex-wrap justify-center gap-2">
                 <Button onClick={openSettings}>
-                  <Icons.Link size={16} className="me-1" weight="bold" />
-                  Open Settings
+                  <Icons.Settings size={16} className="me-1" weight="duotone" aria-hidden="true" />
+                  Open settings
                 </Button>
                 <Button variant="outline" onClick={openImport}>
-                  <Icons.Import size={16} className="me-1" weight="bold" />
+                  <Icons.Import size={16} className="me-1" weight="duotone" aria-hidden="true" />
                   Import CSV
                 </Button>
               </div>

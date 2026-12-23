@@ -72,6 +72,7 @@ import {
   addImportedRefs,
   clearAccountData,
   clearImportedRefs,
+  cardEnabled,
   connectionKind,
   setBackfillStartedAt,
   connectionConfig,
@@ -317,11 +318,16 @@ async function fetchCardActivities(
     }
   }
 
+  // Trading 212 allows one list call a minute, and waiting for an export polls that same list. A
+  // top-up window ends now, so no earlier export can cover it: listing them first would only use
+  // up the call its own export needs, and leave the sync waiting out the minute.
   let knownReports: ExportReport[] = [];
-  try {
-    knownReports = await client.listExports();
-  } catch {
-    // proceed without the cache; runExport fetches the list itself if needed
+  if (!cardSince) {
+    try {
+      knownReports = await client.listExports();
+    } catch {
+      // proceed without the cache; each window then requests its own export
+    }
   }
 
   const out: ActivityImport[] = [];
@@ -733,10 +739,10 @@ async function syncOne(
     // Skipped for ISA — Trading 212's Stocks ISA has no card, so creating the side account
     // would just create an empty stub.
     const isIsa = connectionKind(conn) === "isa";
-    if (settings.extractCard && isIsa) {
+    if ((conn.card ?? settings.extractCard) && isIsa) {
       log.push("Card extraction skipped: ISA accounts don't have a card.");
     }
-    const cardAccountId = settings.extractCard && !isIsa
+    const cardAccountId = cardEnabled(conn, settings)
       ? await ensureCardAccount(ctx, conn, await client.getAccountSummary(), settings.cardAccountType ?? "CASH")
       : undefined;
 
@@ -1194,9 +1200,12 @@ async function verifyAccount(
   updates: PortfolioUpdates,
   onProgress: ProgressFn,
 ): Promise<{ verification: Verification; gaps: PositionGap[] }> {
+  let settled = true;
+  if (importer.lastWriteAt !== 0) {
+    onProgress({ phase: "done", message: "Waiting for Wealthfolio to recalculate your holdings…" });
+    settled = await updates.settledAfter(importer.lastWriteAt, VERIFY_WAIT_MS);
+  }
   onProgress({ phase: "done", message: "Checking holdings and cash against Trading 212…" });
-  const settled =
-    importer.lastWriteAt === 0 ? true : await updates.settledAfter(importer.lastWriteAt, VERIFY_WAIT_MS);
   const summary = await client.getAccountSummary();
   const positions = await resolvePositions(await client.getPositions(), resolver);
   const holdings = await ctx.api.portfolio.getHoldings(accountId);

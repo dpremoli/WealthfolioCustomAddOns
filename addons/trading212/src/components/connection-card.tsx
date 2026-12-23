@@ -1,11 +1,11 @@
 import type { AddonContext } from "@wealthfolio/addon-sdk";
 import {
+  AlertFeedback,
   Badge,
   Card,
   CardContent,
   CardDescription,
   CardHeader,
-  CardTitle,
   Icons,
   ScrollArea,
   Separator,
@@ -22,8 +22,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { connectionKind, getSymbolMap, getSyncState, kindLabel } from "../hooks/use-config";
 import type { ConnectionSyncState, SyncResult, T212Connection, T212Settings } from "../types";
-import { relativeTime } from "@wf-addons/kit";
-import { StatTiles, type Stat } from "@wf-addons/kit/ui";
+import { LastSynced, Notice, SectionTitle, StatTiles, SyncLog, type Stat } from "@wf-addons/kit/ui";
 import { exchangeLabel, parseSymbolMap } from "../lib/format";
 import { ConnectionHealth } from "./connection-status";
 
@@ -68,13 +67,13 @@ export function ConnectionCard({ ctx, settings, conn, result, isSyncing }: Conne
     <Card>
       <CardHeader className="space-y-2 pb-3">
         <div className="flex flex-wrap items-center gap-2">
-          <CardTitle className="text-base">{conn.name}</CardTitle>
+          <SectionTitle>{conn.name}</SectionTitle>
           <Badge variant="outline" className="gap-1">
-            <Icons.Wallet size={11} weight="duotone" />
+            <Icons.Wallet size={12} weight="duotone" aria-hidden="true" />
             {kindLabel(kind)}
           </Badge>
           <Badge variant={mode === "HOLDINGS" ? "info" : "secondary"} className="gap-1">
-            <Icons.Activity size={11} weight="duotone" />
+            <Icons.Activity size={12} weight="duotone" aria-hidden="true" />
             {mode === "HOLDINGS" ? "Holdings" : "Transactions"}
           </Badge>
           <div className="ms-auto">
@@ -82,29 +81,23 @@ export function ConnectionCard({ ctx, settings, conn, result, isSyncing }: Conne
           </div>
         </div>
         <CardDescription className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-          <LastSync label="Last sync" iso={lastSync ?? null} />
+          <LastSynced iso={lastSync ?? null} />
           {mode === "TRANSACTIONS" && syncState?.verification && <VerificationBadge v={syncState.verification} />}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
         {conn.needsCredentials && !result?.error && (
-          <div className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/5 p-3 text-sm">
-            <Icons.AlertTriangle size={16} className="mt-0.5 shrink-0 text-warning" weight="duotone" />
-            <span>
-              This connection used a legacy single API key, which Trading 212 sync no longer
-              supports. Re-enter the API key ID and secret in Settings; it is skipped until then.
-            </span>
-          </div>
+          <Notice tone="warning" title="Needs a new API key">
+            This account was set up with an old single API key, which Trading 212 no longer accepts, so it isn't
+            synced. Enter its API key ID and secret under Settings → Edit.
+          </Notice>
         )}
         {result?.error && (
-          <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm" role="alert">
-            <Icons.AlertTriangle size={16} className="mt-0.5 shrink-0 text-destructive" weight="duotone" />
-            <span>{result.error}</span>
-          </div>
+          <ResultProblem result={result} />
         )}
         {!result && !isSyncing && !conn.needsCredentials && (
           <p className="text-muted-foreground flex items-center gap-1.5 text-sm">
-            <Icons.Clock size={14} weight="duotone" />
+            <Icons.Clock size={16} weight="duotone" aria-hidden="true" />
             Ready to sync.
           </p>
         )}
@@ -117,22 +110,53 @@ export function ConnectionCard({ ctx, settings, conn, result, isSyncing }: Conne
 }
 
 /** Whether the account matched Trading 212's positions and cash when last checked. */
+/**
+ * What went wrong in the last sync. A sync that ran to the end but left rows out, or whose totals
+ * differ from Trading 212's, did import: calling that "Sync failed" would send the user looking
+ * for a problem with the connection.
+ */
+function ResultProblem({ result }: { result: SyncResult }) {
+  const v = result.verification;
+  if (v && !v.ok && result.error?.startsWith("Does not match Trading 212")) {
+    const MAX = 5;
+    return (
+      <Notice tone="warning" title="Synced, but it doesn't match Trading 212">
+        <ul className="list-disc space-y-0.5 ps-4">
+          {v.mismatches.slice(0, MAX).map((m) => (
+            <li key={m} className="break-words">
+              {m}
+            </li>
+          ))}
+        </ul>
+        {v.mismatches.length > MAX && <p className="mt-1">…and {v.mismatches.length - MAX} more.</p>}
+        <p className="mt-1">Every sync checks again, and this goes away once they match.</p>
+      </Notice>
+    );
+  }
+  // Only a sync that reached its end has a breakdown.
+  return (
+    <AlertFeedback variant="error" title={result.breakdown ? "Synced, but something was left out" : "Sync failed"}>
+      {result.error}
+    </AlertFeedback>
+  );
+}
+
 function VerificationBadge({ v }: { v: NonNullable<ConnectionSyncState["verification"]> }) {
   const badge = v.ok ? (
     <Badge variant="success" className="gap-1">
-      <Icons.CheckCircle size={11} weight="duotone" />
+      <Icons.CheckCircle size={12} weight="duotone" aria-hidden="true" />
       Matches Trading 212
     </Badge>
   ) : (
     <Badge variant="warning" className="gap-1">
-      <Icons.AlertTriangle size={11} weight="duotone" />
+      <Icons.AlertTriangle size={12} weight="duotone" aria-hidden="true" />
       {v.mismatches.length} difference{v.mismatches.length === 1 ? "" : "s"} from Trading 212
     </Badge>
   );
   return (
     <TooltipProvider>
       <Tooltip>
-        <TooltipTrigger render={<span className="cursor-default" />}>{badge}</TooltipTrigger>
+        <TooltipTrigger render={<span tabIndex={0} className="cursor-default rounded-sm" />}>{badge}</TooltipTrigger>
         <TooltipContent side="bottom" className="max-w-md">
           {v.ok ? (
             `${v.positions} positions and the cash balance matched on ${new Date(v.checkedAt).toLocaleString()}.`
@@ -150,33 +174,13 @@ function VerificationBadge({ v }: { v: NonNullable<ConnectionSyncState["verifica
   );
 }
 
-export function LastSync({ label, iso }: { label: string; iso: string | null }) {
-  if (!iso) {
-    return (
-      <span className="text-muted-foreground flex items-center gap-1">
-        <Icons.Clock size={11} weight="duotone" /> {label}: Never
-      </span>
-    );
-  }
-  return (
-    <TooltipProvider>
-      <Tooltip>
-        <TooltipTrigger render={<span className="text-muted-foreground flex items-center gap-1 cursor-default" />}>
-            <Icons.Clock size={11} weight="duotone" /> {label}: {relativeTime(iso)}
-          </TooltipTrigger>
-        <TooltipContent side="bottom">{new Date(iso).toLocaleString()}</TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
-  );
-}
-
 function buildStats(r: SyncResult): Stat[] {
   const out: Stat[] = [
     { label: "Imported", value: r.imported, icon: "CheckCircle", tone: "success" },
-    { label: "Duplicates", value: r.duplicates, icon: "Copy", tone: "muted" },
+    { label: "Already imported", value: r.duplicates, icon: "Copy", tone: "muted" },
   ];
   if (r.unresolved > 0)
-    out.push({ label: "Unmatched", value: r.unresolved, icon: "AlertTriangle", tone: "warning" });
+    out.push({ label: "Skipped: no matching symbol", value: r.unresolved, icon: "AlertTriangle", tone: "warning" });
   return out;
 }
 
@@ -198,11 +202,7 @@ function DetailTabs({ ctx, result }: { ctx: AddonContext; result: SyncResult }) 
       </TabsContent>
       <TabsContent value="log" className="mt-3">
         {hasLog ? (
-          <ScrollArea className="h-48 rounded-md border bg-muted/30">
-            <pre className="whitespace-pre-wrap break-words p-3 font-mono text-2xs leading-relaxed text-muted-foreground">
-              {result.log.join("\n")}
-            </pre>
-          </ScrollArea>
+          <SyncLog lines={result.log} />
         ) : null}
       </TabsContent>
     </Tabs>
@@ -277,11 +277,11 @@ function SymbolsTable({ ctx }: { ctx: AddonContext }) {
             <div className="flex items-center gap-2">
               <span className="font-medium">{e.symbol}</span>
               {e.exchangeMic && (
-                <Badge variant="outline" className="font-mono text-2xs">
+                <Badge variant="outline" className="font-mono text-xs">
                   {exchangeLabel(e.exchangeMic)}
                 </Badge>
               )}
-              <Icons.CheckCircle size={14} className="text-success" weight="duotone" />
+              <Icons.CheckCircle size={14} className="text-success" weight="duotone" aria-hidden="true" />
             </div>
           </div>
         ))}
@@ -290,7 +290,7 @@ function SymbolsTable({ ctx }: { ctx: AddonContext }) {
           <div key={e.ticker} className={cn("flex items-center justify-between gap-2 px-3 py-2 text-sm")}>
             <span className="text-muted-foreground font-mono text-xs">{e.ticker}</span>
             <span className="text-warning flex items-center gap-1.5 text-xs">
-              <Icons.AlertTriangle size={12} weight="duotone" /> No match
+              <Icons.AlertTriangle size={12} weight="duotone" aria-hidden="true" /> No match
             </span>
           </div>
         ))}

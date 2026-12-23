@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AddonContext, AddonRouteLocation } from "@wealthfolio/addon-sdk";
 import DashboardPage from "./dashboard-page";
@@ -58,6 +58,9 @@ const V1 = (): [string, string][] => [
   ],
 ];
 
+// Base UI's switch builds a PointerEvent on click; jsdom has none.
+window.PointerEvent ??= class extends MouseEvent {} as unknown as typeof PointerEvent;
+
 describe("pages (smoke)", () => {
   it("settings: no proxy field, key ID + secret fields, flagged legacy connection surfaced", async () => {
     const { ctx, secrets } = makeCtx({ secrets: V1() });
@@ -67,8 +70,8 @@ describe("pages (smoke)", () => {
     await waitFor(() => expect(screen.getByText("Old ISA")).toBeTruthy());
     expect(screen.getByText("••••1234")).toBeTruthy();
     expect(screen.getByText("••••9876")).toBeTruthy();
-    expect(screen.getAllByText(/Needs credentials/i).length).toBeGreaterThan(0);
-    expect(screen.getByText(/single API key, which can no longer be used/i)).toBeTruthy();
+    expect(screen.getAllByText(/Needs a new API key/i).length).toBeGreaterThan(0);
+    expect(screen.getByText(/old single API key, which Trading 212 no longer accepts/i)).toBeTruthy();
 
     expect(screen.queryByText(/proxy url/i)).toBeNull();
     expect(screen.getAllByText("API key ID").length).toBeGreaterThan(0);
@@ -84,12 +87,11 @@ describe("pages (smoke)", () => {
     renderPage(SettingsPage, ctx);
     await waitFor(() => expect(screen.getByText("Old ISA")).toBeTruthy());
 
-    // The flagged row opens its credentials form automatically; the add form has the same labels.
-    const keyInputs = screen.getAllByPlaceholderText("API key ID");
-    const secretInputs = screen.getAllByPlaceholderText("API secret");
-    fireEvent.change(keyInputs[0], { target: { value: "NEWKEY5555" } });
-    fireEvent.change(secretInputs[0], { target: { value: "newsecret" } });
-    fireEvent.click(screen.getByText("Verify & save"));
+    // The flagged row opens its Edit panel automatically; the add form has the same labels.
+    const edit = screen.getByRole("form", { name: /Edit Old ISA/ });
+    fireEvent.change(within(edit).getByLabelText("API key ID"), { target: { value: "NEWKEY5555" } });
+    fireEvent.change(within(edit).getByLabelText("API secret"), { target: { value: "newsecret" } });
+    fireEvent.click(within(edit).getByRole("button", { name: "Save changes" }));
 
     await waitFor(() => expect(secrets.get("t212_auth_c2")).toBe(btoa("NEWKEY5555:newsecret")));
     const conns = JSON.parse(storage.get("t212_connections")!);
@@ -107,9 +109,53 @@ describe("pages (smoke)", () => {
     renderPage(DashboardPage, ctx);
 
     await waitFor(() => expect(screen.getByText("Old ISA")).toBeTruthy());
-    // Both the page banner and the connection card tell the user to re-enter credentials.
-    expect(screen.getAllByText(/re-enter the API key\s+ID and secret in Settings/i).length).toBeGreaterThanOrEqual(1);
+    // Both the page notice and the connection card say a new API key is needed, and where.
+    expect(screen.getAllByText(/needs? a new API key/i).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText(/Settings → Edit/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("Invest").length).toBeGreaterThan(0);
+  });
+
+  it("settings: Edit changes an account in place (type, card) without a new key", async () => {
+    const { ctx, storage } = makeCtx({
+      secrets: [["t212_auth_c1", btoa("AKIDABCD:s")]],
+      storage: [
+        ["t212_settings", JSON.stringify({ env: "live", extractCard: true })],
+        [
+          "t212_connections",
+          JSON.stringify([{ id: "c1", name: "Trading 212 (Invest)", keyIdLast4: "ABCD", accountId: "acc-1", kind: "invest" }]),
+        ],
+      ],
+      accounts: [{ id: "acc-1", name: "My Invest", providerAccountId: "1", trackingMode: "TRANSACTIONS" }],
+    });
+    renderPage(SettingsPage, ctx);
+    // The row shows Wealthfolio's current account name, not the one saved at creation.
+    await waitFor(() => expect(screen.getByRole("heading", { name: "My Invest" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const form = screen.getByRole("form", { name: "Edit My Invest" });
+    const card = within(form).getByRole("switch", { name: "Sync card spending" });
+    expect(card.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(card);
+    fireEvent.click(within(form).getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(within(form).getByRole("status").textContent).toMatch(/Saved/));
+    const [conn] = JSON.parse(storage.get("t212_connections")!);
+    expect(conn).toMatchObject({ id: "c1", kind: "invest", card: false, keyIdLast4: "ABCD" });
+  });
+
+  it("settings: an option is saved as soon as it is changed, and put back when it could not be", async () => {
+    const { ctx, storage } = makeCtx({
+      storage: [["t212_settings", JSON.stringify({ env: "live", autoSync: true, extractCard: false })]],
+    });
+    renderPage(SettingsPage, ctx);
+    const auto = await screen.findByRole("switch", { name: "Automatic sync" });
+    await waitFor(() => expect(auto.getAttribute("aria-checked")).toBe("true"));
+    fireEvent.click(auto);
+    await waitFor(() => expect(JSON.parse(storage.get("t212_settings")!).autoSync).toBe(false));
+    expect(screen.queryByRole("button", { name: /Save settings/ })).toBeNull();
+
+    vi.spyOn(ctx.api.storage, "set").mockRejectedValue(new Error("disk full"));
+    fireEvent.click(auto);
+    await waitFor(() => expect(screen.getByText("disk full")).toBeTruthy());
+    expect(auto.getAttribute("aria-checked")).toBe("false");
   });
 
   it("settings: the Cash ISA is added from several CSV exports, with no API key fields", async () => {
@@ -193,8 +239,33 @@ describe("pages (smoke)", () => {
     expect(screen.queryByText("T212 ISA Card")).toBeNull();
     expect(screen.queryByText("Import Cash ISA")).toBeNull();
 
-    fireEvent.click(screen.getByText("Import CSV"));
-    expect(ctx.api.navigation.navigate).toHaveBeenCalledWith("/addons/trading212-addon/settings?add=cash-isa");
+    // The Cash ISA is imported right here, not on another page.
+    fireEvent.click(screen.getByRole("button", { name: "Import CSV" }));
+    expect(screen.getByRole("button", { name: "Choose CSV files" })).toBeTruthy();
+    expect(ctx.api.navigation.navigate).not.toHaveBeenCalled();
+  });
+
+  it("dashboard: a finished sync that differs from Trading 212 is not called failed, and lists the differences", async () => {
+    const { ctx } = makeCtx({
+      storage: [
+        ["t212_settings", JSON.stringify({ env: "live" })],
+        ["t212_connections", JSON.stringify([{ id: "c1", name: "T212 Invest", keyIdLast4: "ABCD", accountId: "acc-1" }])],
+        [
+          "t212_last_result_c1",
+          JSON.stringify({
+            connectionId: "c1", accountId: "acc-1", accountName: "T212 Invest", imported: 1, duplicates: 0, unresolved: 0,
+            breakdown: { BUY: 1 }, log: [], finishedAt: "2026-10-24T00:00:00.000Z",
+            error: "Does not match Trading 212: 1 difference (see the log). First: Cash: 5 here, 0 there",
+            verification: { ok: false, settled: true, positions: 2, checkedAt: "2026-10-24T00:00:00.000Z", mismatches: ["Cash: 5 here, 0 there"] },
+          }),
+        ],
+      ],
+      secrets: [["t212_auth_c1", btoa("AKIDABCD:s")]],
+    });
+    renderPage(DashboardPage, ctx);
+    await waitFor(() => expect(screen.getByText("Synced, but it doesn't match Trading 212")).toBeTruthy());
+    expect(screen.getByText("Cash: 5 here, 0 there")).toBeTruthy();
+    expect(screen.queryByText("Sync failed")).toBeNull();
   });
 
   it("dashboard: after a reload the last sync's result and Log tab are still there", async () => {

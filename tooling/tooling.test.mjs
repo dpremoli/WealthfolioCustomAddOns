@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { nextVersion, setVersion } from "./bump-version.mjs";
 import { checkBundle, hostRewrite, syntaxError } from "./check-bundle.mjs";
-import { checkClasses, deadClasses } from "./check-classes.mjs";
+import { classesInSource, deadClasses, hostClasses, missingClasses } from "./check-host-classes.mjs";
 import { planReleases, readAddons } from "./release-plan.mjs";
 
 const addons = [
@@ -109,6 +109,10 @@ test("classes the host's stylesheet lacks are flagged, their replacements are no
 });
 
 test("no component uses a class the host's stylesheet lacks", () => {
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  assert.deepEqual(checkClasses(root), []);
+  assert.deepEqual(missingClasses(hostClasses()), []);
+});
+
+test("class names are read from className strings, templates and cn() calls", () => {
+  const src = 'a className="p-4 made-up" b className={`gap-2 ${x}`} c cn("flex", on ? "block" : "hidden", MAP[t ?? "default"])';
+  assert.deepEqual(classesInSource(src).map((c) => c.cls).sort(), ["block", "flex", "gap-2", "hidden", "made-up", "p-4"]);
 });

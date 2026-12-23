@@ -1,5 +1,5 @@
 import type { AddonContext } from "@wealthfolio/addon-sdk";
-import { Badge, Icons, cn } from "@wealthfolio/ui";
+import { StatusBadge, type StatusState } from "@wf-addons/kit/ui";
 import { useQuery } from "@tanstack/react-query";
 import { Trading212Client, isForbidden, isUnauthorized } from "../lib/t212-client";
 import { connectionConfig } from "../hooks/use-config";
@@ -33,37 +33,22 @@ export function useConnectionHealth(
   });
 }
 
-const CONFIG: Record<
-  HealthState,
-  { label: string; variant: "default" | "success" | "warning" | "destructive" | "outline"; dot: string }
-> = {
-  checking: { label: "Checking…", variant: "outline", dot: "bg-muted-foreground" },
-  ok: { label: "Connected", variant: "success", dot: "bg-success" },
-  auth: { label: "Auth failed", variant: "destructive", dot: "bg-destructive" },
-  scope: { label: "Missing permission", variant: "destructive", dot: "bg-destructive" },
-  err: { label: "Unreachable", variant: "warning", dot: "bg-warning" },
-  creds: { label: "Needs credentials", variant: "warning", dot: "bg-warning" },
+const CONFIG: Record<HealthState, { label: string; state: StatusState; hint?: string }> = {
+  checking: { label: "Checking…", state: "busy" },
+  ok: { label: "Connected", state: "ok" },
+  auth: { label: "Key rejected", state: "error", hint: "Trading 212 rejected the API key. Enter a new one under Edit." },
+  scope: { label: "Missing permission", state: "error", hint: "The API key lacks a permission the add-on needs. Create a key with all read permissions." },
+  err: { label: "Can't reach Trading 212", state: "attention", hint: "Trading 212 didn't answer. Try again later." },
+  creds: { label: "Needs a new API key", state: "attention", hint: "Enter the API key ID and secret under Edit." },
 };
 
-/** Coloured pill matching the health state, using semantic Badge variants. */
+/** The connection's health as a shared status badge (see the kit's `StatusBadge`). */
 export function HealthBadge({ state }: { state: HealthState }) {
   const c = CONFIG[state];
   return (
-    <Badge variant={c.variant} className="gap-1.5">
-      {/* In the badge's own text colour: a tone-coloured dot vanishes on a badge of that tone. */}
-      <span className="h-1.5 w-1.5 rounded-full bg-current" />
+    <StatusBadge state={c.state} title={c.hint}>
       {c.label}
-    </Badge>
-  );
-}
-
-/** Lone status dot (no text) — used in tight headers. */
-export function HealthDot({ state }: { state: HealthState }) {
-  return (
-    <span
-      title={CONFIG[state].label}
-      className={cn("inline-block h-2 w-2 rounded-full", CONFIG[state].dot)}
-    />
+    </StatusBadge>
   );
 }
 
@@ -78,5 +63,5 @@ export function ConnectionHealth({
   conn: T212Connection;
 }) {
   const { data } = useConnectionHealth(ctx, settings, conn);
-  return data ? <HealthBadge state={data} /> : <Badge variant="outline" className="gap-1.5"><Icons.Spinner size={10} className="animate-spin" /> Checking…</Badge>;
+  return <HealthBadge state={data ?? "checking"} />;
 }

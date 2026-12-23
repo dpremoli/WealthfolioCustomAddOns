@@ -2,20 +2,25 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ActionConfirm,
   AlertFeedback,
-  Badge,
   Button,
   Card,
   CardContent,
   CardDescription,
   CardHeader,
-  CardTitle,
   Icons,
   Input,
   Label,
   Switch,
 } from "@wealthfolio/ui";
 import { addonRoute, jsonStore, maskKey, relativeTime, type AddonPageProps } from "@wf-addons/kit";
-import { PageShell } from "@wf-addons/kit/ui";
+import {
+  LastSynced,
+  Notice,
+  PageShell,
+  SectionTitle,
+  StatusBadge,
+  StatusMessage,
+} from "@wf-addons/kit/ui";
 import { useEffect, useRef, useState } from "react";
 import {
   ADDON_ID,
@@ -87,6 +92,8 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
   const [categoryOverrides, setCategoryOverrides] = useState<Record<string, string>>({});
   const [isSavingCategories, setIsSavingCategories] = useState(false);
   const [categoriesSaved, setCategoriesSaved] = useState(false);
+  const [showCategories, setShowCategories] = useState(false);
+  const [editClient, setEditClient] = useState(false);
   const autoCreatingRef = useRef(false);
   const handledRef = useRef<Set<string>>(new Set());
   // Set when a connection completes on this page: once Monzo approval lands and accounts are
@@ -204,7 +211,7 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
           monzoAccounts,
           wfAccounts,
           savedMapping,
-          handledRef.current,
+          handledRef.current
         );
         if (created.length > 0 || JSON.stringify(mapping) !== JSON.stringify(savedMapping)) {
           await store.set(KEY_MAPPING, mapping);
@@ -270,7 +277,11 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
   async function copyUrl() {
     if (!authUrl) return;
     const result = await copyText(authUrl, urlRef.current);
-    setCopyNote(result === "copied" ? "Copied to the clipboard." : "Link selected: press Ctrl/Cmd+C to copy it.");
+    setCopyNote(
+      result === "copied"
+        ? "Copied to the clipboard."
+        : "Link selected: press Ctrl/Cmd+C to copy it."
+    );
   }
 
   async function finishConnect() {
@@ -329,11 +340,14 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
     await resetSyncHistory(ctx);
     queryClient.invalidateQueries({ queryKey: ["monzo_last_run"] });
     setResetStatus(
-      "Sync history cleared. The next sync re-fetches the last 90 days (the whole history if you reconnected within the last few minutes); transactions already imported are skipped.",
+      "Sync history cleared. The next sync re-fetches the last 90 days (the whole history if you reconnected within the last few minutes); transactions already imported are skipped."
     );
   }
 
-  const canSave = !!clientId.trim() && !!redirectUrl.trim() && (!!clientSecret.trim() || !!data?.maskedSecret);
+  const openDashboard = () => ctx.api.navigation.navigate(addonRoute(ADDON_ID));
+
+  const canSave =
+    !!clientId.trim() && !!redirectUrl.trim() && (!!clientSecret.trim() || !!data?.maskedSecret);
   const isFirstRun = !!data && !data.clientId && !connected;
   const needsCredentialsForRefresh = connected && !hasCredentials;
   const expiryText = data?.status.expiresAt
@@ -342,66 +356,29 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
       : "Access token expired; it renews on the next sync"
     : null;
 
-  return (
-    <PageShell
-      iconName="Settings"
-      heading="Monzo Settings"
-      description="Connect Monzo straight from Wealthfolio. No proxy server needed."
-      actions={
-        <Button
-          variant="outline"
-          size="lg"
-          onClick={() => ctx.api.navigation.navigate(addonRoute(ADDON_ID))}
-        >
-          <Icons.ArrowLeft size={16} className="me-1" weight="bold" />
-          Dashboard
-        </Button>
-      }
-    >
-      {isFirstRun && (
-        <AlertFeedback variant="success" title="Welcome">
-          <div className="space-y-2 text-sm">
-            <p>Three steps to start syncing Monzo:</p>
-            <ol className="ms-4 list-decimal space-y-1">
-              <li>
-                Create a <strong>Confidential</strong> OAuth client at developers.monzo.com and
-                save its client ID, secret and redirect URL below.
-              </li>
-              <li>
-                Click <strong>Connect Monzo</strong>, open the link in your browser, approve via
-                the Monzo email, then paste the URL you land on.
-              </li>
-              <li>
-                Approve the access request in the <strong>Monzo app</strong>. Accounts are created
-                automatically. Then run your first sync straight away: Monzo only shares your full
-                history for 5 minutes after you connect, and just the last 90 days after that.
-              </li>
-            </ol>
-          </div>
-        </AlertFeedback>
-      )}
-
-      {needsCredentialsForRefresh && (
-        <AlertFeedback variant="warning" title="Enter your client ID and secret">
-          <p className="text-sm">
-            Your Monzo connection was carried over from v1, which kept the client credentials in
-            the proxy. Enter the same client ID and client secret below so Wealthfolio can renew
-            it (Monzo access tokens last 6 hours). If renewal is rejected, just reconnect.
-          </p>
-        </AlertFeedback>
-      )}
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Icons.Lock size={18} weight="duotone" />
-            Monzo OAuth client
-          </CardTitle>
-          <CardDescription>
-            Create a client at developers.monzo.com (Clients → New OAuth client) with
-            confidentiality set to <strong>Confidential</strong>, then copy its details here.
-          </CardDescription>
-        </CardHeader>
+  // Connected with the client saved: the everyday state of this page.
+  const settled = connected && hasCredentials;
+  const showClient = !settled || editClient;
+  const clientCard = (
+    <Card>
+      <CardHeader>
+        <SectionTitle>
+          <Icons.Lock size={18} weight="duotone" aria-hidden="true" />
+          Monzo OAuth client
+        </SectionTitle>
+        <CardDescription>
+          Create a client at developers.monzo.com (Clients → New OAuth client) with confidentiality
+          set to <strong>Confidential</strong>, then copy its details here.
+        </CardDescription>
+      </CardHeader>
+      {!showClient ? (
+        <CardContent>
+          <Button variant="outline" onClick={() => setEditClient(true)}>
+            <Icons.Pencil size={16} className="me-1" weight="duotone" aria-hidden="true" />
+            Edit client details
+          </Button>
+        </CardContent>
+      ) : (
         <CardContent className="space-y-3">
           <div className="space-y-1.5">
             <Label htmlFor="monzo-client-id">Client ID</Label>
@@ -427,7 +404,11 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
                 setClientSecret(e.target.value);
                 setSaved(false);
               }}
-              placeholder={data?.maskedSecret ? `${data.maskedSecret} (saved, leave blank to keep)` : "mnzconf.…"}
+              placeholder={
+                data?.maskedSecret
+                  ? `${data.maskedSecret} (saved, leave blank to keep)`
+                  : "mnzconf.…"
+              }
               autoComplete="off"
               spellCheck={false}
             />
@@ -456,14 +437,10 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
           </div>
           <div className="flex items-center gap-3">
             <Button onClick={saveCredentials} disabled={isSaving || !canSave}>
-              <Icons.Save size={16} className="me-1" weight="bold" />
+              <Icons.Save size={16} className="me-1" weight="duotone" aria-hidden="true" />
               {isSaving ? "Saving…" : "Save"}
             </Button>
-            {saved && (
-              <span className="flex items-center gap-1 text-sm text-success">
-                <Icons.CheckCircle size={14} weight="duotone" /> Saved.
-              </span>
-            )}
+            {saved && <StatusMessage tone="success">Saved.</StatusMessage>}
           </div>
           {saveError && (
             <AlertFeedback variant="error" title="Could not save">
@@ -471,14 +448,59 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
             </AlertFeedback>
           )}
         </CardContent>
-      </Card>
+      )}
+    </Card>
+  );
+
+  return (
+    <PageShell
+      iconName="Settings"
+      back={{ label: "Monzo", onClick: openDashboard }}
+      heading="Settings"
+      description="Connect Monzo straight from Wealthfolio. No proxy server needed."
+    >
+      {isFirstRun && (
+        <Notice title="Welcome">
+          <div className="space-y-2 text-sm">
+            <p>Three steps to start syncing Monzo:</p>
+            <ol className="ms-4 list-decimal space-y-1">
+              <li>
+                Create a <strong>Confidential</strong> OAuth client at developers.monzo.com and save
+                its client ID, secret and redirect URL below.
+              </li>
+              <li>
+                Click <strong>Connect Monzo</strong>, open the link in your browser, approve via the
+                Monzo email, then paste the URL you land on.
+              </li>
+              <li>
+                Approve the access request in the <strong>Monzo app</strong>. Accounts are created
+                automatically. Then run your first sync straight away: Monzo only shares your full
+                history for 5 minutes after you connect, and just the last 90 days after that.
+              </li>
+            </ol>
+          </div>
+        </Notice>
+      )}
+
+      {needsCredentialsForRefresh && (
+        <AlertFeedback variant="warning" title="Enter your client ID and secret">
+          <p className="text-sm">
+            Your Monzo connection was carried over from v1, which kept the client credentials in the
+            proxy. Enter the same client ID and client secret below so Wealthfolio can renew it
+            (Monzo access tokens last 6 hours). If renewal is rejected, just reconnect.
+          </p>
+        </AlertFeedback>
+      )}
+
+      {/* Setting up, the client comes first; once connected it is rarely needed again. */}
+      {!settled && clientCard}
 
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Icons.Wallet size={18} weight="duotone" />
+          <SectionTitle>
+            <Icons.Wallet size={18} weight="duotone" aria-hidden="true" />
             Monzo connection
-          </CardTitle>
+          </SectionTitle>
           <CardDescription>
             Link your Monzo account. Wealthfolio cash accounts are created automatically.
           </CardDescription>
@@ -488,10 +510,9 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
             <>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant="success" className="gap-1.5">
-                    <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                    Connected
-                  </Badge>
+                  <StatusBadge state={awaitingApproval ? "attention" : "ok"}>
+                    {awaitingApproval ? "Waiting for approval" : "Connected"}
+                  </StatusBadge>
                   {monzoAccounts.length > 0 && (
                     <span className="text-muted-foreground text-sm">
                       {monzoAccounts.map(accountTypeLabel).join(" · ")}
@@ -507,16 +528,21 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
                   handleConfirm={handleDisconnect}
                   button={
                     <Button variant="outline" size="sm">
-                      <Icons.Unlink size={14} className="me-1" weight="bold" />
+                      <Icons.Unlink
+                        size={14}
+                        className="me-1"
+                        weight="duotone"
+                        aria-hidden="true"
+                      />
                       Disconnect
                     </Button>
                   }
                 />
               </div>
               {expiryText && <p className="text-muted-foreground text-xs">{expiryText}</p>}
-              {lastRunIso && (
-                <p className="text-muted-foreground text-xs">Last sync: {relativeTime(lastRunIso)}</p>
-              )}
+              <p className="text-xs">
+                <LastSynced iso={lastRunIso} />
+              </p>
               {awaitingApproval ? (
                 <AlertFeedback variant="warning" title="Waiting for approval in the Monzo app">
                   <p className="text-sm">
@@ -541,17 +567,24 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
               {firstSync.lastResult && (
                 <AlertFeedback variant="success" title="First sync complete">
                   Imported {firstSync.lastResult.imported} transaction
-                  {firstSync.lastResult.imported === 1 ? "" : "s"}. See the dashboard for details.
+                  {firstSync.lastResult.imported === 1 ? "" : "s"}.{" "}
+                  <Button variant="link" size="sm" className="h-auto px-0" onClick={openDashboard}>
+                    See the details
+                  </Button>
                 </AlertFeedback>
               )}
               {firstSync.error && (
                 <AlertFeedback variant="error" title="First sync failed">
-                  {firstSync.error} Run Sync Now from the dashboard to try again.
+                  {firstSync.error} Press Sync now on the Monzo page to try again.
                 </AlertFeedback>
               )}
               {savedMapping &&
                 accountTypeIssues(monzoAccounts, wfAccounts, savedMapping).map((issue) => (
-                  <AlertFeedback key={issue.name} variant="warning" title="Account not counted in Spending">
+                  <AlertFeedback
+                    key={issue.name}
+                    variant="warning"
+                    title="Account not counted in Spending"
+                  >
                     <p className="text-sm">{accountTypeIssueText(issue)}</p>
                   </AlertFeedback>
                 ))}
@@ -563,22 +596,23 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
             </>
           )}
 
-          {(!connected || awaitingApproval || authUrl) && (
-            <AlertFeedback variant="warning" title="Approve access in the Monzo app">
-              <p className="text-sm">
-                After logging in, Monzo asks you to approve this client in the <strong>Monzo app</strong>{" "}
-                (strong customer authentication). Until you do, API calls return 403 and nothing
-                syncs. Approve it there, then come back and sync <strong>within 5 minutes</strong> to
-                import your full history; after that Monzo only shares the last 90 days. This page
-                does that first sync for you as soon as the approval comes through.
-              </p>
-            </AlertFeedback>
+          {(!connected || authUrl) && !awaitingApproval && (
+            <Notice title="Have the Monzo app to hand">
+              After you log in, Monzo asks you to approve the access in its <strong>app</strong>;
+              nothing syncs until you do. Leave this page open: it runs the first sync as soon as
+              the approval comes through. Monzo shares your full history only for{" "}
+              <strong>5 minutes</strong> after that, then just the last 90 days.
+            </Notice>
           )}
 
           {!authUrl ? (
             <div className="space-y-2">
-              <Button onClick={startConnect} disabled={isStarting || !hasCredentials}>
-                <Icons.Link size={14} className="me-1" weight="bold" />
+              <Button
+                variant={connected ? "outline" : "default"}
+                onClick={startConnect}
+                disabled={isStarting || !hasCredentials}
+              >
+                <Icons.Link size={14} className="me-1" weight="duotone" aria-hidden="true" />
                 {isStarting ? "Preparing…" : connected ? "Reconnect Monzo" : "Connect Monzo"}
               </Button>
               {!hasCredentials && (
@@ -595,8 +629,8 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
                 <li>Enter your email, then approve the login from the email Monzo sends you.</li>
                 <li>
                   Your browser lands on the redirect URL (the page itself will likely fail to load,
-                  that is fine). Copy the <strong>full address</strong> from the address bar, or just
-                  the <code>code</code> value, and paste it below.
+                  that is fine). Copy the <strong>full address</strong> from the address bar, or
+                  just the <code>code</code> value, and paste it below.
                 </li>
               </ol>
               <div className="space-y-1.5">
@@ -611,7 +645,7 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
                     className="flex-1 font-mono text-xs"
                   />
                   <Button variant="outline" onClick={copyUrl}>
-                    <Icons.Copy size={14} className="me-1" weight="bold" />
+                    <Icons.Copy size={14} className="me-1" weight="duotone" aria-hidden="true" />
                     Copy
                   </Button>
                 </div>
@@ -658,57 +692,11 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
 
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Icons.Tag size={18} weight="duotone" />
-            Category labels
-          </CardTitle>
-          <CardDescription>
-            Customise how Monzo spending categories appear in transaction comments and the
-            dashboard breakdown. Leave blank to use the default label.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div className="grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2">
-            {MONZO_CATEGORIES.map((cat) => (
-              <div key={cat} className="flex items-center gap-2">
-                <span className="text-muted-foreground w-28 shrink-0 truncate text-xs" title={cat}>
-                  {cat}
-                </span>
-                <Input
-                  aria-label={`Label for ${cat}`}
-                  className="h-7 text-sm"
-                  value={categoryOverrides[cat] ?? ""}
-                  onChange={(e) => handleCategoryChange(cat, e.target.value)}
-                  placeholder={DEFAULT_CATEGORY_LABELS[cat] ?? cat}
-                />
-              </div>
-            ))}
-          </div>
-          <div className="flex items-center gap-3">
-            <Button size="sm" onClick={saveCategoryLabels} disabled={isSavingCategories}>
-              <Icons.Save size={14} className="me-1" weight="bold" />
-              {isSavingCategories ? "Saving…" : "Save labels"}
-            </Button>
-            {categoriesSaved && (
-              <span className="flex items-center gap-1 text-sm text-success">
-                <Icons.CheckCircle size={14} weight="duotone" /> Saved.
-              </span>
-            )}
-          </div>
-          <p className="text-muted-foreground text-xs">
-            Labels are part of each transaction&apos;s comment, which is how re-syncs recognise rows
-            already imported. Changing them only affects transactions imported from now on.
-          </p>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Icons.Settings2 size={18} weight="duotone" />
-            Advanced
-          </CardTitle>
-          <CardDescription>Sync management and troubleshooting.</CardDescription>
+          <SectionTitle>
+            <Icons.Settings2 size={18} weight="duotone" aria-hidden="true" />
+            Sync
+          </SectionTitle>
+          <CardDescription>When Monzo syncs by itself, and starting over.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
           <label className="flex items-start justify-between gap-4 text-sm cursor-pointer">
@@ -741,7 +729,9 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
             <div>
               <p className="text-sm font-medium">Reset sync history</p>
               <p className="text-muted-foreground text-xs">
-                Forces the next sync to re-fetch the last 90 days (the whole history if you reconnected within the last few minutes). Automatic sync resumes after that sync, which you start yourself.
+                Forces the next sync to re-fetch the last 90 days (the whole history if you
+                reconnected within the last few minutes). Automatic sync resumes after that sync,
+                which you start yourself.
               </p>
             </div>
             <ActionConfirm
@@ -752,7 +742,7 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
               handleConfirm={onResetSyncHistory}
               button={
                 <Button variant="outline" size="sm">
-                  <Icons.RefreshCw size={14} className="me-1" weight="bold" />
+                  <Icons.RefreshCw size={14} className="me-1" weight="duotone" aria-hidden="true" />
                   Reset
                 </Button>
               }
@@ -765,6 +755,62 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
           )}
         </CardContent>
       </Card>
+
+      <Card>
+        <CardHeader>
+          <SectionTitle>
+            <Icons.Tag size={18} weight="duotone" aria-hidden="true" />
+            Category labels
+          </SectionTitle>
+          <CardDescription>
+            Customise how Monzo spending categories appear in transaction comments and the dashboard
+            breakdown. Leave blank to use the default label.
+          </CardDescription>
+        </CardHeader>
+        {!showCategories ? (
+          <CardContent>
+            <Button variant="outline" onClick={() => setShowCategories(true)}>
+              <Icons.Pencil size={16} className="me-1" weight="duotone" aria-hidden="true" />
+              Edit labels
+            </Button>
+          </CardContent>
+        ) : (
+          <CardContent className="space-y-3">
+            <div className="grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2">
+              {MONZO_CATEGORIES.map((cat) => (
+                <div key={cat} className="flex items-center gap-2">
+                  <span
+                    className="text-muted-foreground w-28 shrink-0 truncate text-xs"
+                    title={cat}
+                  >
+                    {cat}
+                  </span>
+                  <Input
+                    aria-label={`Label for ${cat}`}
+                    className="h-7 text-sm"
+                    value={categoryOverrides[cat] ?? ""}
+                    onChange={(e) => handleCategoryChange(cat, e.target.value)}
+                    placeholder={DEFAULT_CATEGORY_LABELS[cat] ?? cat}
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="flex items-center gap-3">
+              <Button size="sm" onClick={saveCategoryLabels} disabled={isSavingCategories}>
+                <Icons.Save size={14} className="me-1" weight="duotone" aria-hidden="true" />
+                {isSavingCategories ? "Saving…" : "Save labels"}
+              </Button>
+              {categoriesSaved && <StatusMessage tone="success">Saved.</StatusMessage>}
+            </div>
+            <p className="text-muted-foreground text-xs">
+              Labels are part of each transaction&apos;s comment, which is how re-syncs recognise
+              rows already imported. Changing them only affects transactions imported from now on.
+            </p>
+          </CardContent>
+        )}
+      </Card>
+
+      {settled && clientCard}
     </PageShell>
   );
 }

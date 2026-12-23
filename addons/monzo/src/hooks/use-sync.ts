@@ -1,7 +1,7 @@
 import type { AddonContext } from "@wealthfolio/addon-sdk";
 import { appendStep, markLastDone, type SyncProgress, type SyncStep } from "@wf-addons/kit";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { BUSY_MESSAGE, isBusy, subscribeBusy } from "../lib/busy";
+import { BUSY_MESSAGE, isBusy, liveSync, subscribeBusy } from "../lib/busy";
 import { loadLastSyncView, runSync, saveLastSyncView } from "../lib/sync";
 import type { SyncPhaseId, SyncResult } from "../types";
 
@@ -28,6 +28,7 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
     steps: [],
   });
   const busy = useSyncExternalStore(subscribeBusy, isBusy);
+  const live = useSyncExternalStore(subscribeBusy, liveSync);
   const ranHere = useRef(false);
   const wasBusy = useRef(busy);
 
@@ -102,12 +103,13 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
     }
   }
 
-  // While a run started elsewhere is in flight, the steps held here are an older sync's:
-  // showing them next to a spinner would pass them off as this run's progress.
+  // While a run started elsewhere (the automatic sync, another page) is in flight, show that
+  // run's progress: the steps held here are an older sync's.
   const elsewhere = busy && !state.isSyncing;
   return {
     ...state,
-    steps: elsewhere ? [] : state.steps,
+    progress: elsewhere ? live.progress : state.progress,
+    steps: elsewhere ? live.steps : state.steps,
     isSyncing: state.isSyncing || busy,
     sync,
   };

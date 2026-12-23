@@ -99,6 +99,12 @@ would otherwise be miscounted, e.g. against an ISA allowance).
 2. In Wealthfolio: **Settings → Add-ons → Install from file** and select the zip.
 3. Enable the add-on. A **Revolut Import** item appears in the sidebar.
 
+### Upgrading to 2.2
+
+**Create all missing accounts** now remembers every account it creates. Before, a statement with two
+or more currencies kept only the last one and left the other currencies' rows out. If that happened
+to you, choose the accounts on the import page and import the same statement again.
+
 ### Upgrading from 1.x
 
 Version 2.0 is rebuilt for Wealthfolio's sandboxed add-on runtime (3.6+), so 1.x no

@@ -38,7 +38,7 @@ typography:
     fontWeight: 500
   log:
     fontFamily: "JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, monospace"
-    fontSize: "11px"
+    fontSize: "12px"
     fontWeight: 400
     lineHeight: 1.625
 rounded:
@@ -86,7 +86,8 @@ The work is operational: connect an account, sync it, check the result. Status a
 
 - One centred column of cards, the same on every page.
 - Colour only for state: imported, needs attention, failed.
-- Shared parts come from `@wf-addons/kit/ui` (`PageShell`, `StatTiles`, `SyncActivity`). Anything a second add-on needs goes there.
+- Shared parts come from `@wf-addons/kit/ui` (see Components). Anything a second add-on needs goes there.
+- The everyday state comes first. Set-up forms and rarely used lists fold behind a button once they have done their job.
 
 ## Colors
 
@@ -120,10 +121,10 @@ Wealthfolio has several themes, each with a light and a dark version, and the us
 ### Hierarchy
 
 - **Headline** (600, 20px on phones, 24px from 640px): the page name, once, from `PageShell`.
-- **Title** (600, 16px on status cards, 20px on settings cards): card headings.
+- **Title**: card headings, as `SectionTitle`, at the size the theme gives `CardTitle`.
 - **Body** (400, 14px): text and controls.
 - **Label** (500, 12px, `text-xs`): tile labels, stepper labels, timestamps, hints.
-- **Log** (400, 11px, `text-2xs`, mono): sync logs.
+- **Log** (400, 12px, `text-xs`, mono): sync logs, as `SyncLog`.
 
 Numbers that line up or change use `tabular-nums`. Labels don't truncate when they could wrap; a tile reading "I…" says nothing.
 
@@ -138,7 +139,7 @@ There is one breakpoint, `sm` (640px). Write the phone layout first.
 - **Button rows:** always `flex-wrap`.
 - **Text beside an icon:** `items-start` on the row and `shrink-0` on the icon.
 
-**The Host Stylesheet Rule.** An add-on's class works only if Wealthfolio's own stylesheet contains it; otherwise it silently does nothing. Use direction-neutral spacing (`ms-*`, `me-*`, `ps-*`, `pe-*`, `text-start`, `text-end`), never `ml-*`, `mr-*`, `pl-*`, `pr-*` or `text-left`/`text-right`, and no arbitrary sizes such as `text-[11px]`. `tooling/check-classes.mjs` fails `pnpm check` on the known ones. Look up any class not already used in this repo in the stylesheet of the oldest Wealthfolio you support.
+**The Host Stylesheet Rule.** An add-on's class works only if Wealthfolio's own stylesheet contains it; otherwise it silently does nothing. Use direction-neutral spacing (`ms-*`, `me-*`, `ps-*`, `pe-*`, `text-start`, `text-end`), never `ml-*`, `mr-*`, `pl-*`, `pr-*` or `text-left`/`text-right`, and no arbitrary sizes such as `text-[11px]`. `pnpm check:classes` (part of `pnpm check`) fails on any class missing from `tooling/host-classes.txt`, the list for Wealthfolio 3.13.
 
 ## Elevation & Depth
 
@@ -146,21 +147,21 @@ Depth belongs to the theme. `Card` brings its own border and shadow, and some th
 
 ## Shapes
 
-Buttons and badges are pills, cards and tiles have 10px corners, and inputs and message boxes 8px, all from the theme. Icons are Phosphor from `@wealthfolio/ui`: `duotone` for objects and status, `bold` for actions. No emoji.
+Buttons and badges are pills, cards and tiles have 10px corners, and inputs and message boxes 8px, all from the theme. Icons are Phosphor from `@wealthfolio/ui`: `duotone` throughout. No emoji.
 
 ## Components
 
 ### Buttons
 
-One primary button per page header, and it names its action ("Sync Now", "Add account"). The rest are `outline`. Header buttons are `size="lg"` (44px tall) with `className="flex-1 sm:flex-none"` where there are several, so they fill the row on a phone. A lone "Dashboard" button keeps its natural width. Icons sit before the label with `me-1`. While busy, a button is disabled, spins and says so ("Syncing…").
+One primary button per page header, and it names its action ("Sync now", "Add account"). It comes last, and the rest are `outline`. Header buttons take `className="flex-1 sm:flex-none"` where there are several, so they fill the row on a phone. A sub-page goes back with `PageShell`'s `back` link, not a header button. Icons sit before the label with `me-1`, `duotone` and `aria-hidden`. While busy, a button is disabled, spins and says so ("Syncing…").
 
 ### Badges
 
-Short facts next to a card title. A connection's health goes at the far end with `ms-auto`.
+Short facts next to a card title. A connection's state is a `StatusBadge`: Connected, Not connected, Needs attention, Checking…
 
 ### Toggles
 
-`Switch` for on/off settings, never a bare checkbox, always with a label. `ToggleGroup` for a choice between two or three. Wealthfolio dims the selected toggle's text, which looks disabled, so set it back to the foreground colour in weight 600.
+`Switch` for on/off settings, never a bare checkbox, always with a label. `Choice` for one out of two or three; it fixes Wealthfolio's dimmed selected text, which looks disabled. Both save as soon as they change, and go back if saving failed. Only forms with typed text have a Save button.
 
 ### Inputs
 
@@ -168,7 +169,17 @@ Every input has a `Label` tied to it with `htmlFor`, or an `aria-label` in dense
 
 ### Message boxes
 
-Icon, text, and what to do next. Errors carry `role="alert"`.
+Icon, text, and what to do next. `AlertFeedback` (`role="alert"`) is for something that just went wrong, `Notice` for what is there when the page opens, `StatusMessage` for the result of an action ("Saved.").
+
+Call a problem by its size: a sync that ran but left something out, or whose totals differ, is "Synced, but …", not "Sync failed". Put the details in the box; a tooltip can't be read on a phone.
+
+### Destructive actions
+
+Always behind `ActionConfirm`, which says what goes, what stays and how to undo it. **Delete** removes data, **Remove** takes something off the add-on's list, **Disconnect** forgets credentials, **Reset** forgets sync history.
+
+### Editing a connection
+
+In place, in a panel under its row. Nobody should have to remove and re-add an account to change it.
 
 ### Sync view (`SyncActivity`)
 
@@ -176,7 +187,29 @@ The signature component: a row of steps, a progress line and bar, and a feed.
 
 - Each step is an icon with a one-line label under it. Labels never sit beside the icons; on a phone that squeezes them to one letter per line.
 - Put counts in `current` and `total`, never in `message`. The view prints them once, and a message that changes on every row adds a feed line every time.
+- Steps are verbs (Fetch, Match, Import, Check). "Done" is not a step that spins.
+- A sync that another page or the automatic sync started shows its progress too.
+- Once finished, the steps fold away behind a button after a reload.
 - Send a new message for every stage that takes more than a second or two. A bar stuck at 6/6 looks broken.
+
+## Voice
+
+Plain and short: what happened, and what to do next. Sentence case everywhere.
+
+| Say | Not |
+|---|---|
+| Sync now | Sync Now, Refresh, Sync All (one button that syncs everything is still "Sync now") |
+| Last synced: 4 mins ago / Last synced: never | Never synced, Last sync: Never |
+| Connected · Not connected · Checking… | Auth failed, Unreachable, OK |
+| Key rejected · Needs a new API key | Needs credentials, 401 |
+| Already imported | Duplicates, duplicates skipped, already there |
+| Skipped | Left out, Unmatched (when rows were not imported) |
+| Edit · Reset · Remove · Delete · Disconnect | Forget, Clear, Update key |
+| Save changes / Saved. | Verify & save, Saved! |
+| add-on | addon, plugin, extension |
+| bank transfer, transfer in / out | TRANSFER_IN, DEPOSIT |
+
+Don't show internal names: activity types, HTTP codes, storage keys, "watermark".
 
 ## Do's and Don'ts
 

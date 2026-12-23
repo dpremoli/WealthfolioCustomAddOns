@@ -1,6 +1,6 @@
-import { Button, Card, CardContent, EmptyPlaceholder, Icons } from "@wealthfolio/ui";
+import { Button, Card, CardContent, CardHeader, EmptyPlaceholder, Icons } from "@wealthfolio/ui";
 import { addonRoute, type AddonPageProps } from "@wf-addons/kit";
-import { PageShell } from "@wf-addons/kit/ui";
+import { PageShell, SectionTitle } from "@wf-addons/kit/ui";
 import { ADDON_ID } from "../constants";
 
 export default function DashboardPage({ ctx }: AddonPageProps) {
@@ -12,8 +12,8 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
       heading="Revolut"
       description="Import your Revolut statement into Wealthfolio for the spending module."
       actions={
-        <Button size="lg" onClick={openImport}>
-          <Icons.Import size={16} className="me-1" weight="duotone" />
+        <Button onClick={openImport}>
+          <Icons.Import size={16} className="me-1" weight="duotone" aria-hidden="true" />
           Import CSV
         </Button>
       }
@@ -21,17 +21,13 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
       <Card>
         <CardContent className="py-10">
           <EmptyPlaceholder
-            icon={
-              <div className="rounded-full bg-muted p-4">
-                <Icons.CreditCard size={28} weight="duotone" />
-              </div>
-            }
+            icon={<Icons.CreditCard size={28} weight="duotone" aria-hidden="true" />}
             title="Import a Revolut statement"
             description="Revolut has no free personal API, so transactions are imported from a CSV statement export. Each currency in the file imports into its own cash account so every balance matches Revolut; card spending flows into the spending module, while transfers and exchanges stay in the balance but are excluded from spending."
           >
             <div className="mt-4">
               <Button onClick={openImport}>
-                <Icons.Import size={16} className="me-1" weight="bold" />
+                <Icons.Import size={16} className="me-1" weight="duotone" aria-hidden="true" />
                 Import CSV
               </Button>
             </div>
@@ -40,8 +36,10 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
       </Card>
 
       <Card>
-        <CardContent className="space-y-2 pt-6 text-sm text-muted-foreground">
-          <p className="text-foreground font-medium">How to export from Revolut</p>
+        <CardHeader>
+          <SectionTitle>How to export from Revolut</SectionTitle>
+        </CardHeader>
+        <CardContent className="text-muted-foreground text-sm">
           <ol className="list-decimal space-y-1 ps-5">
             <li>Open the Revolut app and tap your account.</li>
             <li>

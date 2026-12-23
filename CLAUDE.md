@@ -47,6 +47,8 @@ Sandbox rules that bite:
   import, whatever its type, but keeps `fxRate` as sent: send such rows in the major unit
   (`minorUnit`/`majorCurrency`), a `SPLIT` (ratio in `amount`) and a trade (price ÷ 100, rate per
   pound) alike.
+- Since Wealthfolio 3.14 a thrown host error says only "The operation could not be completed."
+  Reasons on rows returned by `import` and `checkImport` are still there.
 
 UI: read `DESIGN.md` before changing a page (and `PRODUCT.md` for who it is for). Add-ons ship no CSS,
 so a class missing from Wealthfolio's stylesheet silently does nothing; `pnpm check:classes`
@@ -58,4 +60,14 @@ Releasing: `pnpm bump <addon> <patch|minor|major>` and merge to main — `releas
 every add-on whose `<addon>-v<version>` tag is missing (see `tooling/release-plan.mjs`). Bump in
 the same PR as any user-facing add-on change you want shipped.
 
-Check before pushing: `pnpm check` (type-check, tests, tooling tests, bundle).
+Check before pushing: `pnpm check` (type-check, tests, tooling tests, bundle). CI also runs
+`pnpm check:rules` (the written rules a machine can decide; run it after `pnpm bundle`) and, on pull
+requests, `pnpm test:host`: the add-ons' host calls on a real, throwaway Wealthfolio in Docker
+(`packages/host-e2e`; it refuses to touch one that has data). The image is pinned in
+`packages/host-e2e/src/host-image.ts`: to move to a newer Wealthfolio, change the digest there, correct
+the contract scenarios' `expected` values the run shows, then the fake host to match. A release waits
+for the checks. To take a change from idea to a green PR, follow `.claude/skills/ship-it`.
+
+A test that says **Good news** means a listed gap or known bug is fixed: delete the entry it names (or
+the `knownBug` wrapper) in the file it names, and keep the test. If it says **wrong in a new way**, look
+for a new bug first; record a new answer only if you can explain it in the PR.

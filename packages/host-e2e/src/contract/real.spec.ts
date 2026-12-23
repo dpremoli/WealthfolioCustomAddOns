@@ -15,10 +15,11 @@ test.beforeAll(async ({ browser }) => {
   const context = await browser.newContext({ timezoneId: "Europe/London" });
   try {
     const page = await context.newPage();
-    // The page says "running" until every scenario is done, then shows their outcomes as JSON.
-    const frame = await openAddon(page, host(), "wf-contract", "", "running");
+    // The heading is always there. The scenarios may finish before the first look, so the wait for
+    // their outcomes (JSON, which starts with "{") does not depend on ever seeing "running".
+    const frame = await openAddon(page, host(), "wf-contract", "", "Contract scenarios");
     const shown = frame.getByTestId("contract");
-    await expect(shown).not.toHaveText("running", { timeout: 90_000 });
+    await expect(shown).toHaveText(/^\{/, { timeout: 90_000 });
     outcomes = JSON.parse(await shown.innerText());
   } finally {
     await context.close();

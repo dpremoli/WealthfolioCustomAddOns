@@ -1,9 +1,17 @@
 name: CI
 
+# Runs on pull requests, and is called by release.yml before it publishes anything. There is no push
+# trigger: a push to main runs these checks through release.yml. Never pull_request_target: a pull
+# request from a fork runs its own code here, with a read-only token and no secrets.
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_call:
+    inputs:
+      host:
+        description: "Also run the tests against a real Wealthfolio (pull requests always do)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -26,6 +34,8 @@ jobs:
       - run: pnpm test
       - run: pnpm test:tooling
       - run: pnpm bundle
+      # After the bundle: it reads each add-on's built dist/addon.js.
+      - run: pnpm check:rules
       - name: Release preview
         run: pnpm release:plan
       - uses: actions/upload-artifact@v4
@@ -33,3 +43,28 @@ jobs:
           name: addon-zips
           path: addons/*/dist/*.zip
           if-no-files-found: error
+
+  # The real side of the contract suite, in a throwaway Wealthfolio (Docker) and a real browser. Not
+  # repeated on a release: the pull request ran it.
+  host:
+    if: github.event_name == 'pull_request' || inputs.host
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @wf-addons/host-e2e exec playwright install --with-deps --only-shell chromium
+      # Pulls the pinned image first, then bundles, then runs the tests.
+      - run: pnpm test:host
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: host-test-results
+          path: packages/host-e2e/test-results
+          retention-days: 7
+          if-no-files-found: ignore

@@ -380,15 +380,15 @@ session saves it. Bodies of at most 15 lines:
 **Files:** `CLAUDE.md` (last paragraph, one new sandbox rule, one new paragraph), `README.md` ("Develop" and
 "Release"). #37 edits CLAUDE.md's UI paragraph: leave that one alone.
 
-- [ ] CLAUDE.md: `pnpm test:host`, `pnpm check:rules` (after `pnpm bundle`), the ship-it skill, how to move
+- [x] CLAUDE.md: `pnpm test:host`, `pnpm check:rules` (after `pnpm bundle`), the ship-it skill, how to move
   the host pin (`host-image.ts`), and:
   "Since 3.14 a thrown host error says only 'The operation could not be completed.' Reasons on returned
   rows are still there."
-- [ ] CLAUDE.md, one paragraph: "A test that says **Good news** means a listed gap or known bug is fixed.
+- [x] CLAUDE.md, one paragraph: "A test that says **Good news** means a listed gap or known bug is fixed.
   Delete the entry it names in the file it names, and keep the test. If it says **wrong in a new way**,
   look for a new bug first; record a new answer only if you can explain it in the PR."
-- [ ] README: the commands, and that a release waits for the checks.
-- [ ] `pnpm check:rules` passes.
+- [x] README: the commands, and that a release waits for the checks.
+- [x] `pnpm check:rules` passes.
 
 ---
 

@@ -42,6 +42,8 @@ DESIGN.md, PRODUCT.md   design rules shared by all the add-ons, and what they ar
 ```bash
 pnpm install
 pnpm check            # type-check + tests + build, all packages
+pnpm bundle && pnpm check:rules   # the written rules (permissions, routes, versions, theme classes)
+pnpm test:host        # the host calls on a real Wealthfolio in Docker, in a real browser (CI runs it on pull requests)
 pnpm --filter ./addons/revolut bundle   # → addons/revolut/dist/revolut-addon-<version>.zip
 ```
 
@@ -67,12 +69,17 @@ pnpm bump revolut patch      # or minor / major / 2.1.0 — updates manifest.jso
 ```
 
 Open a PR with the bump. CI shows a **Releases on merge to main** preview; once it merges,
-`.github/workflows/release.yml` tests, type-checks and bundles every add-on whose
-`<addon>-v<version>` tag doesn't exist yet, then publishes a GitHub release with the zip
-(creating the tag). Unbumped add-ons are left alone.
+`.github/workflows/release.yml` first runs the same checks as CI (without `pnpm test:host`, which the
+pull request already ran), then tests, type-checks and bundles every add-on whose
+`<addon>-v<version>` tag doesn't exist yet and publishes a GitHub release with the zip
+(creating the tag). A release waits for the checks and is not published if they fail. Unbumped
+add-ons are left alone.
 
 To (re)release by hand, run the **Release** workflow from the Actions tab with a tag such as
-`revolut-v2.0.1`, or push that tag; it must match the add-on's manifest version.
+`revolut-v2.0.1`, or push that tag; it must match the add-on's manifest version. These run the checks first too.
+
+The **Host versions** workflow runs `pnpm test:host` against the newest Wealthfolio image every week,
+or by hand against any version, so a host change shows before the pinned version moves.
 
 ## History
 

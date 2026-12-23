@@ -10,10 +10,9 @@ import { runScenario, scenarios, type Outcome } from "../../src/contract/scenari
  */
 const enable: AddonEnableFunction = (ctx) => {
   // Started once here, not per render: the page may mount more than once.
-  const today = new Date();
   const done = (async () => {
     const outcomes: Record<string, Outcome> = {};
-    for (const s of scenarios) outcomes[s.id] = await runScenario(s, ctx, { today });
+    for (const s of scenarios) outcomes[s.id] = await runScenario(s, ctx);
     return JSON.stringify(outcomes, null, 1);
   })();
 
@@ -22,8 +21,6 @@ const enable: AddonEnableFunction = (ctx) => {
     useEffect(() => {
       void done.then(setText);
     }, []);
-    // The heading never changes: it is what the test waits for to know the page is up, whether or
-    // not the scenarios have finished by then. The `pre` says "running" until they have.
     return createElement(
       "div",
       null,

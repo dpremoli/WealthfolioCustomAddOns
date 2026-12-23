@@ -5,9 +5,10 @@
  *   - any other answer, or a crash, fails as a new problem.
  * Throws only and imports no test runner, so Playwright can use it by relative path too.
  */
+import type { FakeWealthfolio } from "./fake-host";
 
 /** JSON with sorted keys: equal values print alike, whatever the order their keys were made in. */
-function show(value: unknown): string {
+export function sortedJson(value: unknown): string {
   return (
     JSON.stringify(value, (_k, v) =>
       v && typeof v === "object" && !Array.isArray(v)
@@ -19,7 +20,7 @@ function show(value: unknown): string {
   );
 }
 
-const same = (a: unknown, b: unknown) => show(a) === show(b);
+const same = (a: unknown, b: unknown) => sortedJson(a) === sortedJson(b);
 
 /** Passes only while `actual` equals `today`. */
 export function judgeKnown(k: {
@@ -39,9 +40,9 @@ export function judgeKnown(k: {
     throw new Error(
       [
         `${k.key} is wrong in a new way (known bug: ${k.reason}).`,
-        `  today: ${show(k.today)}`,
-        `  correct: ${show(k.correct)}`,
-        `  actual: ${show(k.actual)}`,
+        `  today: ${sortedJson(k.today)}`,
+        `  correct: ${sortedJson(k.correct)}`,
+        `  actual: ${sortedJson(k.actual)}`,
       ].join("\n")
     );
   }
@@ -70,6 +71,31 @@ export async function knownBug(
     );
   }
   judgeKnown({ key: name, where: file, reason, ...result });
+}
+
+/**
+ * Rows stored, and how many rows were stored more than once (same account, type, time, asset, quantity,
+ * price, amount and currency). A row stored twice by overlapping syncs counts once in `duplicateKeys`.
+ */
+export function tallyStored(host: FakeWealthfolio): { rows: number; duplicateKeys: number } {
+  const seen = new Map<string, number>();
+  for (const r of host.rows()) {
+    const key = [
+      r.accountId,
+      r.activityType,
+      r.date.toISOString(),
+      r.assetSymbol,
+      r.quantity,
+      r.unitPrice,
+      r.amount,
+      r.currency,
+    ].join("|");
+    seen.set(key, (seen.get(key) ?? 0) + 1);
+  }
+  return {
+    rows: host.rows().length,
+    duplicateKeys: [...seen.values()].filter((n) => n > 1).length,
+  };
 }
 
 /** What a sync that is turned away says: "A sync is already running", "A sync or import is already running". */

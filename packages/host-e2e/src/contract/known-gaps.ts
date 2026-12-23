@@ -1,4 +1,4 @@
-import { judgeKnown } from "@wf-addons/kit/testing";
+import { judgeKnown, sortedJson } from "@wf-addons/kit/testing";
 import type { Outcome, Scenario } from "./scenarios";
 
 export const GAPS_FILE = "packages/host-e2e/src/contract/known-gaps.ts";
@@ -62,14 +62,6 @@ export const fakeHostGaps: Record<string, Gap> = {
   },
 };
 
-/** JSON with sorted keys, so two answers that differ only in key order are equal. */
-const canon = (v: unknown): string =>
-  JSON.stringify(v, (_k, x) =>
-    x && typeof x === "object" && !Array.isArray(x)
-      ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1)))
-      : x
-  );
-
 /** Throws unless the fake's `outcome` is the real host's answer, or the answer recorded for its gap. */
 export function judgeFake(
   s: Scenario,
@@ -89,12 +81,12 @@ export function judgeFake(
     });
     return;
   }
-  if (canon(outcome) !== canon(correct)) {
+  if (sortedJson(outcome) !== sortedJson(correct)) {
     throw new Error(
       [
         `${s.id} differs from the real host (${s.rule}). Not a listed gap: fix the fake host, or list it in ${GAPS_FILE}.`,
-        `  real host: ${canon(correct)}`,
-        `  fake host: ${canon(outcome)}`,
+        `  real host: ${sortedJson(correct)}`,
+        `  fake host: ${sortedJson(outcome)}`,
       ].join("\n")
     );
   }

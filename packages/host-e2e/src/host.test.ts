@@ -90,16 +90,6 @@ describe("the guard", () => {
     expect(f.writes()).toEqual([]);
     expect(removed(calls)).toBe(true);
   });
-
-  it("the guard asks for includeArchived", async () => {
-    const asked: string[] = [];
-    await assertThrowaway(async (path) => {
-      asked.push(path);
-      return json([]);
-    });
-    expect(asked).toContain("/accounts?includeArchived=true");
-    expect(asked).toContain("/addons/installed");
-  });
 });
 
 describe("the image", () => {

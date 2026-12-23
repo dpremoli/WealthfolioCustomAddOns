@@ -78,8 +78,9 @@ add-ons are left alone.
 To (re)release by hand, run the **Release** workflow from the Actions tab with a tag such as
 `revolut-v2.0.1`, or push that tag; it must match the add-on's manifest version. These run the checks first too.
 
-The **Host versions** workflow runs `pnpm test:host` against the newest Wealthfolio image every week,
-or by hand against any version, so a host change shows before the pinned version moves.
+The **Host** workflow runs `pnpm test:host` on every pull request against the pinned Wealthfolio image, and
+against the newest image every week, or by hand against any version, so a host change shows before the
+pinned version moves.
 
 ## History
 

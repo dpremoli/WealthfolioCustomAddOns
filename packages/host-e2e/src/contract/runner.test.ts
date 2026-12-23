@@ -29,7 +29,7 @@ describe("running one scenario", () => {
 
   it("a scenario that hangs is 'timed out', and the next one still runs", async () => {
     const hang = make(() => new Promise(() => {}));
-    expect(await runScenario(hang, ctx, { timeoutMs: 30 })).toEqual({ threw: "timed out" });
+    expect(await runScenario(hang, ctx, 30)).toEqual({ threw: "timed out" });
     expect(
       await runScenario(
         make(async () => 1),

@@ -8,8 +8,8 @@ export const PINNED = {
 
 /**
  * The image to run. `WF_E2E_TAG` may be "latest" or "x.y.z"; anything else throws, so the variable can
- * never point the tests at another repository or registry. Unset (or empty, as a workflow input
- * left blank arrives) is the pinned digest.
+ * never point the tests at another repository or registry. Unset or empty (a pull request, or a
+ * workflow input left blank) is the pinned digest.
  */
 export function imageRef(tag?: string): string {
   if (tag === undefined || tag === "") return `${HOST_REPO}@${PINNED.digest}`;

@@ -194,9 +194,13 @@ same with `CLAUDE.md`. The rules aren't listed here, because a copy would go sta
 
 | Workflow | When | Jobs |
 | --- | --- | --- |
-| `ci.yml` | pull requests, and called by `release.yml` | `check` (today's steps plus D and the fake side of A), and `host` (real side of A; B and C from PR 2), in parallel. `host` runs on pull requests only. |
-| `release.yml` | push to `main`, tags, by hand | as now, but publishing waits for `check` |
-| `host-versions.yml` | weekly on `latest`; by hand on any version, such as 3.11.0 | the `host` job's tests |
+| `ci.yml` | pull requests, and called by `release.yml` | `check`: today's steps plus D and the fake side of A |
+| `host.yml` | pull requests; weekly on `latest`; by hand on any version, such as 3.11.0 | `host`: the real side of A (B and C from PR 2). A pull request uses the pinned image. |
+| `release.yml` | push to `main`, tags, by hand | as now, but publishing waits for `ci.yml` |
+
+`host` is its own workflow, not a job in `ci.yml` that `release.yml` skips. A job skipped by an `if` is
+reported as skipped, and we could not show that GitHub never counts that as a skipped dependency, which
+would stop releases without a message. `release.yml` calls `ci.yml`, which has one job and no inputs.
 
 **Time.** Estimates; the real `host` time goes here once PR 1 has run on GitHub.
 
@@ -204,13 +208,13 @@ same with `CLAUDE.md`. The rules aren't listed here, because a copy would go sta
 | --- | --- | --- | --- |
 | `check` | 1.2–1.5 min | about 1.8 min | the same |
 | `host` | — | about 2 min | about 3 min |
-| Pull request (the jobs run in parallel) | 1.2–1.5 min | about 2 min | about 3 min |
+| Pull request (the two workflows run in parallel) | 1.2–1.5 min | about 2 min | about 3 min |
 
 **Release.** `release.yml` already runs type-check and tests for the add-on it releases, the kit's tests, and
 the bundle check. It skips the other add-ons, the tooling tests and the rules check, and doesn't wait for
-`ci.yml`, which runs beside it on `main`. Calling `ci.yml` first, with an input that leaves out `host`,
-closes that and delays a release by under 2 minutes. `ci.yml` then no longer needs its own `main` trigger.
-`host` isn't repeated: the pull request ran it, merged with `main` as it was then.
+`ci.yml`, which runs beside it on `main`. Calling `ci.yml` first closes that and delays a release by
+under 2 minutes. `ci.yml` then no longer needs its own `main` trigger.
+`host.yml` isn't called: the pull request ran it, merged with `main` as it was then.
 
 **Stable results.** Image pinned by digest and Playwright by exact version; `runs-on: ubuntu-24.04`.
 The host's outbound traffic goes to a dead proxy, so market-data lookups fail at once (blocking only

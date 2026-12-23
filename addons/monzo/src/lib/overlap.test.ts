@@ -7,7 +7,7 @@
  * or refuses it.
  */
 import { describe, expect, it, vi } from "vitest";
-import { FakeWealthfolio, knownBug, settleOverlap } from "@wf-addons/kit/testing";
+import { FakeWealthfolio, knownBug, settleOverlap, tallyStored } from "@wf-addons/kit/testing";
 import { KEY_EXPIRES_AT, KEY_MAPPING, SECRET_ACCESS_TOKEN } from "../constants";
 import { json, tx } from "../test-utils";
 
@@ -53,19 +53,6 @@ async function newInstance(): Promise<RunSync> {
   return (await import("./sync")).runSync;
 }
 
-/** Rows stored, and how many activities (same account, type, time, amount) appear more than once. */
-function tally(host: FakeWealthfolio) {
-  const seen = new Map<string, number>();
-  for (const r of host.rows()) {
-    const key = [r.accountId, r.activityType, r.date.toISOString(), r.amount, r.currency].join("|");
-    seen.set(key, (seen.get(key) ?? 0) + 1);
-  }
-  return {
-    rows: host.rows().length,
-    duplicateKeys: [...seen.values()].filter((n) => n > 1).length,
-  };
-}
-
 describe("two instances syncing at once", () => {
   it("store every transaction twice", async () => {
     await knownBug(`${FILE}#two instances at once`, REASON, async () => {
@@ -74,7 +61,7 @@ describe("two instances syncing at once", () => {
       const baseline = newHost();
       await first(baseline.host.ctx);
       expect(
-        tally(baseline.host),
+        tallyStored(baseline.host),
         "baseline: one sync stores the 4 transactions, none twice"
       ).toEqual(RIGHT);
       await second(baseline.host.ctx);
@@ -82,14 +69,15 @@ describe("two instances syncing at once", () => {
         baseline.calls.transactionFetches,
         "baseline: the second sync fetched the transactions again"
       ).toBeGreaterThanOrEqual(2);
-      expect(tally(baseline.host), "baseline: a second sync after the first adds nothing").toEqual(
-        RIGHT
-      );
+      expect(
+        tallyStored(baseline.host),
+        "baseline: a second sync after the first adds nothing"
+      ).toEqual(RIGHT);
 
       const { host } = newHost();
       const [a, b] = [await newInstance(), await newInstance()];
       await settleOverlap([a(host.ctx), b(host.ctx)]);
-      return { actual: tally(host), today: WRONG, correct: RIGHT };
+      return { actual: tallyStored(host), today: WRONG, correct: RIGHT };
     });
   });
 });

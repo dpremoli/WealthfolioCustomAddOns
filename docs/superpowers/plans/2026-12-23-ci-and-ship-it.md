@@ -53,7 +53,7 @@ Merge order for the user: **#35, #36, #37, PR 1, PR 2.**
 3. Bundles left over from an earlier build (this happened in the spike). → `test:host` bundles first.
 4. A pull request from a fork: no secrets, read-only token. → Task 8.
 5. `release.yml` still publishes when a version is bumped, does nothing when none is, and never runs
-   `host`. → Task 8.
+   the real-host tests (`host.yml`). → Task 8.
 
 ---
 
@@ -118,7 +118,8 @@ export async function openAddon(page: Page, host: Host, addonId: string, path: s
 
 - [ ] `host.test.ts`, stubbed Docker and fetch: `an existing account stops the run before any write`;
   `an installed add-on stops the run before any write`; `a 404, a 500 and an HTML page each stop the run`;
-  `a mounted volume stops the run`; `the guard asks for includeArchived`;
+  `a mounted volume stops the run` (the stub's answers are keyed by the `includeArchived` path, so the tests above
+  also fail if the guard stops asking for archived accounts);
   `only latest and x.y.z are accepted as a tag` (try a URL, another image, `3.14.0@sha256:…`);
   `the address comes from docker port, never from the environment` (set `BASE_URL`, `WF_URL`);
   `a failed start removes its container`.
@@ -273,28 +274,28 @@ rows of a single sync (109 for Trading 212) and no duplicates.
 ### Task 8: Workflows
 
 **Files:** modify `.github/workflows/ci.yml`, `.github/workflows/release.yml`, root `package.json`; new
-`.github/workflows/host-versions.yml`.
+`.github/workflows/host.yml`.
 
 - Root scripts: `"check:rules": "node tooling/check-rules.mjs"` directly after `"test:host"`, and
   `tooling/check-rules.test.mjs` added to the end of `test:tooling`. With Task 1's line, this merges with #37
   without a conflict (tested).
-- `ci.yml`: triggers `pull_request` and `workflow_call`, with a boolean input `host`, default `false`. Drop
-  `push: main`, since `release.yml` calls it. `check` gains one step, `pnpm check:rules`, **after**
-  `pnpm bundle`. New job `host`, `if: github.event_name == 'pull_request' || inputs.host`:
-  `runs-on: ubuntu-24.04`, `timeout-minutes: 10`, checkout, pnpm, Node, install,
+- `ci.yml`: triggers `pull_request` and `workflow_call`, no inputs. Drop `push: main`, since `release.yml`
+  calls it. It keeps one job, `check`, which gains one step, `pnpm check:rules`, **after** `pnpm bundle`.
+- `host.yml`: triggers `pull_request`, a weekly schedule and `workflow_dispatch` with a version (default
+  `latest`). One job, `host`: `runs-on: ubuntu-24.04`, `timeout-minutes: 10`, checkout, pnpm, Node, install,
   `pnpm --filter @wf-addons/host-e2e exec playwright install --with-deps --only-shell chromium`,
   `pnpm test:host` (pulls the image first), and upload `test-results` for 7 days even on failure.
-- `release.yml`: add `checks: { uses: ./.github/workflows/ci.yml, with: { host: false }, permissions:
-  { contents: read } }`, and make `release` need `[plan, checks]`. Change nothing else: it keeps its own
-  type-check and tests.
-- `host-versions.yml`: weekly on `latest`, and `workflow_dispatch` with a version (default `latest`), passed as
-  `WF_E2E_TAG` through `env`, never written into a `run` line; `contents: read`; the same steps as `host`. Two
-  scenarios are known to fail on 3.11.0 (`linked-type-change`, `update-unknown-id`).
-- [ ] Both jobs green on this PR; put the measured `host` time in the spec in place of the estimate.
+  `WF_E2E_TAG` is set through `env`, never written into a `run` line: empty on a pull request (the pinned
+  image), `latest` on the schedule, the input on a manual run. `contents: read`. It is a workflow of its own
+  because `release.yml` must not depend on a job that is skipped. Two scenarios are known to fail on 3.11.0
+  (`linked-type-change`, `update-unknown-id`).
+- `release.yml`: add `checks: { uses: ./.github/workflows/ci.yml, permissions: { contents: read } }`, and make
+  `release` need `[plan, checks]`. Change nothing else: it keeps its own type-check and tests.
+- [ ] `check` and `host` green on this PR; put the measured `host` time in the spec in place of the estimate.
 - [ ] Push a commit that breaks a route id and one `expected`; see `check` and `host` go red; revert it.
-- [ ] Run `host-versions.yml` by hand once it is on `main`.
+- [ ] Run `host.yml` by hand once it is on `main`.
 - [ ] `release.yml` can only be proved after merging: tell the user to look at the first run. `checks` runs,
-  `host` is skipped, and nothing is published unless a version was bumped.
+  `host.yml` does not run, and nothing is published unless a version was bumped.
 
 ### Task 9: The "ship it" process
 

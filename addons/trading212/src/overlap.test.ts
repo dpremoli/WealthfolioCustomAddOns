@@ -7,7 +7,7 @@
  * the lock makes the second sync wait or refuses it.
  */
 import { describe, expect, it, vi } from "vitest";
-import { FakeWealthfolio, knownBug, settleOverlap } from "@wf-addons/kit/testing";
+import { FakeWealthfolio, knownBug, settleOverlap, tallyStored } from "@wf-addons/kit/testing";
 
 type RunSyncAll = typeof import("./hooks/use-sync").runSyncAll;
 
@@ -181,7 +181,7 @@ function newHost() {
   );
   for (const id of ["inv", "isa"]) host.secrets.set(`t212_auth_${id}`, btoa(`kid-${id}:sec`));
   installTrading212(host);
-  return { host };
+  return host;
 }
 
 /** A copy of the add-on with its own module state, as a second browser tab has. */
@@ -190,32 +190,9 @@ async function newInstance(): Promise<RunSyncAll> {
   return (await import("./hooks/use-sync")).runSyncAll;
 }
 
-/** Rows stored, and how many activities (same account, type, day, asset and amounts) appear more than once. */
-function tally(host: FakeWealthfolio) {
-  const seen = new Map<string, number>();
-  for (const r of host.rows()) {
-    const key = [
-      r.accountId,
-      r.activityType,
-      r.date.toISOString(),
-      r.assetSymbol,
-      r.quantity,
-      r.unitPrice,
-      r.amount,
-      r.currency,
-    ].join("|");
-    seen.set(key, (seen.get(key) ?? 0) + 1);
-  }
-  return {
-    rows: host.rows().length,
-    duplicateKeys: [...seen.values()].filter((n) => n > 1).length,
-  };
-}
-
 /** A sync that failed on any account is a broken setup, not a duplicate. */
-function expectNoErrors(results: Awaited<ReturnType<RunSyncAll>>[]) {
-  for (const r of results)
-    for (const a of r.perAccount) expect(a.error, a.log.join("\n")).toBeUndefined();
+function expectNoErrors(result: Awaited<ReturnType<RunSyncAll>>) {
+  for (const a of result.perAccount) expect(a.error, a.log.join("\n")).toBeUndefined();
 }
 
 /** The errors a finished sync reports per account, for `settleOverlap` to tell a refusal from a failure. */
@@ -238,17 +215,17 @@ const RIGHT = { rows: ONE_SYNC, duplicateKeys: 0 };
  * broken (the second sync saw no data, an account is missing...) and the overlap result means nothing.
  */
 async function expectSequentialBaseline(runs: [RunSyncAll, RunSyncAll]) {
-  const { host } = newHost();
-  expectNoErrors([await runs[0](host.ctx, {})]);
-  expect(tally(host), "baseline: one sync stores 109 rows, none twice").toEqual(RIGHT);
+  const host = newHost();
+  expectNoErrors(await runs[0](host.ctx, {}));
+  expect(tallyStored(host), "baseline: one sync stores 109 rows, none twice").toEqual(RIGHT);
   expect(host.accounts.length, "baseline: the two accounts and one card account").toBe(3);
-  expectNoErrors([await runs[1](host.ctx, {})]);
-  expect(tally(host), "baseline: a second sync after the first adds nothing").toEqual(RIGHT);
+  expectNoErrors(await runs[1](host.ctx, {}));
+  expect(tallyStored(host), "baseline: a second sync after the first adds nothing").toEqual(RIGHT);
 }
 
 describe("the Trading 212 mock", () => {
   it("serves the export on every request, so a second sync is not handed an empty file", async () => {
-    const { host } = newHost();
+    const host = newHost();
     const download = () =>
       host.ctx.api.network.request({
         url: "https://test.amazonaws.com/t212_auth_inv.csv",
@@ -265,10 +242,10 @@ describe("overlapping syncs", () => {
     await knownBug(`${FILE}#two instances at once`, REASON, async () => {
       await expectSequentialBaseline([await newInstance(), await newInstance()]);
 
-      const { host } = newHost();
+      const host = newHost();
       const [a, b] = [await newInstance(), await newInstance()];
       await settleOverlap([a(host.ctx, {}), b(host.ctx, {})], reportedErrors);
-      return { actual: tally(host), today: WRONG, correct: RIGHT };
+      return { actual: tallyStored(host), today: WRONG, correct: RIGHT };
     });
   });
 
@@ -277,9 +254,9 @@ describe("overlapping syncs", () => {
       const one = await newInstance();
       await expectSequentialBaseline([one, one]);
 
-      const { host } = newHost();
+      const host = newHost();
       await settleOverlap([one(host.ctx, {}), one(host.ctx, {})], reportedErrors);
-      return { actual: tally(host), today: WRONG, correct: RIGHT };
+      return { actual: tallyStored(host), today: WRONG, correct: RIGHT };
     });
   });
 });

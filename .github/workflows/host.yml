@@ -1,0 +1,49 @@
+name: Host
+
+# The add-ons' host calls on a real, throwaway Wealthfolio (Docker) and a real browser.
+# - Pull request: the image pinned in packages/host-e2e/src/host-image.ts.
+# - Weekly: the newest image (`latest`), so a host change shows before the pinned version moves.
+# - By hand: any version x.y.z. 3.11.0 is the minimum the manifests declare; two contract scenarios,
+#   `linked-type-change` and `update-unknown-id`, are known to fail there.
+# Not called by release.yml: the pull request ran it. Never pull_request_target: a pull request from a
+# fork runs its own code here, with a read-only token and no secrets.
+on:
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Wealthfolio image tag: "latest" or a version such as 3.11.0'
+        required: false
+        default: latest
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      # Empty on a pull request, which means the pinned image. The input goes only here, never into a
+      # `run` line; the tests accept only "latest" or x.y.z and stop on anything else before Docker runs.
+      WF_E2E_TAG: ${{ github.event_name == 'schedule' && 'latest' || github.event.inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @wf-addons/host-e2e exec playwright install --with-deps --only-shell chromium
+      # Pulls the image first, then bundles, then runs the tests.
+      - run: pnpm test:host
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: host-test-results
+          path: packages/host-e2e/test-results
+          retention-days: 7
+          if-no-files-found: ignore

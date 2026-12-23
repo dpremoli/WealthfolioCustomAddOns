@@ -1,6 +1,6 @@
 import { FakeWealthfolio } from "@wf-addons/kit/testing";
 import { describe, expect, it } from "vitest";
-import { fakeHostGaps, judgeFake, unknownGapIds } from "./known-gaps";
+import { judgeFake, unknownGapIds } from "./known-gaps";
 import { runScenario, SCENARIO_TIMEOUT_MS, scenarios } from "./scenarios";
 
 // The fake host is what every add-on test runs against, so it has to answer as the real host does.
@@ -13,12 +13,7 @@ describe("the fake host answers as the real one", () => {
   });
 
   it("every known gap names a scenario", () => {
-    expect(() =>
-      unknownGapIds(
-        scenarios.map((s) => s.id),
-        fakeHostGaps
-      )
-    ).not.toThrow();
+    expect(() => unknownGapIds(scenarios.map((s) => s.id))).not.toThrow();
   });
 
   for (const s of scenarios) {

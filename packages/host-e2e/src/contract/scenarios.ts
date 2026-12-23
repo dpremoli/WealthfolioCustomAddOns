@@ -69,17 +69,14 @@ const START = new Date();
 export async function runScenario(
   s: Scenario,
   ctx: AddonContext,
-  opts: { today?: Date; timeoutMs?: number } = {}
+  timeoutMs = SCENARIO_TIMEOUT_MS
 ): Promise<Outcome> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const value = await Promise.race([
-      s.run(ctx, makeHelpers(ctx, opts.today ?? START)),
+      s.run(ctx, makeHelpers(ctx, START)),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error("timed out")),
-          opts.timeoutMs ?? SCENARIO_TIMEOUT_MS
-        );
+        timer = setTimeout(() => reject(new Error("timed out")), timeoutMs);
       }),
     ]);
     return { value: JSON.parse(JSON.stringify(value ?? null)) };
@@ -123,14 +120,14 @@ async function held(api: Api, accountId: string) {
 async function unlinkedPair(
   ctx: AddonContext,
   h: Helpers,
-  outType = "TRANSFER_OUT",
-  inType = "TRANSFER_IN"
+  outType: ActivityImport["activityType"] = "TRANSFER_OUT",
+  inType: ActivityImport["activityType"] = "TRANSFER_IN"
 ) {
   const [from, to] = [await h.account(), await h.account()];
   const date = h.daysAgo(10);
   await ctx.api.activities.import([
-    cash(from, outType as ActivityImport["activityType"], 50, "leg out", date),
-    cash(to, inType as ActivityImport["activityType"], 50, "leg in", date),
+    cash(from, outType, 50, "leg out", date),
+    cash(to, inType, 50, "leg in", date),
   ]);
   const [out] = await ctx.api.activities.getAll(from);
   const [inn] = await ctx.api.activities.getAll(to);

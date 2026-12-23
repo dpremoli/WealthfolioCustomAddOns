@@ -53,6 +53,10 @@ Sandbox rules that bite:
   pound) alike.
 - Since Wealthfolio 3.14 a thrown host error says only "The operation could not be completed."
   Reasons on rows returned by `import` and `checkImport` are still there.
+- After a lost connection (`isConnectionLost`: no `code`, a whole known message) repeat only reads and
+  same-value writes: wrap a sync's context once with the kit's `withRetries`. After a lost `import` read the
+  account strictly (a row is stored only if the account holds more of its content than before) and never
+  send the rows again.
 
 UI: read `DESIGN.md` before changing a page (and `PRODUCT.md` for who it is for). Add-ons ship no CSS,
 so a class missing from Wealthfolio's stylesheet silently does nothing; `pnpm check:classes`

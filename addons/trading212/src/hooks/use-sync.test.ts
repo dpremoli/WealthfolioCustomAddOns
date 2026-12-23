@@ -3,8 +3,10 @@ import { act, renderHook } from "@testing-library/react";
 import type { ActivityImport } from "@wealthfolio/addon-sdk";
 import { FakeWealthfolio } from "@wf-addons/kit/testing";
 import { ActivityImporter } from "../lib/importer";
+import { KEYS, lastResultKey } from "../constants";
 import { KNOWN_SPLITS } from "../lib/known-splits";
 import { RefusedRowsStore } from "../lib/refused";
+import { mapTransactionToActivity } from "../lib/mapper";
 import { useSync, runSyncAll, fundExistingCardRows } from "./use-sync";
 
 // --- helpers -------------------------------------------------------------
@@ -1785,5 +1787,406 @@ describe("fundExistingCardRows against the fake host", () => {
     expect(ofType(host, "card", "TRANSFER_OUT")).toHaveLength(1);
     expect(ofType(host, "inv", "TRANSFER_IN")).toHaveLength(1);
     expect(log.join("\n")).toMatch(/Card refunds: deleted 5 rows/);
+  });
+});
+
+// --- the card export is asked for at the start, read at the end ----------------
+
+const CARD_HDR = "Action,Time,Total,Currency (Total),Merchant name,Merchant category,ID";
+const CARD_CSV = `${CARD_HDR}\nCard debit,2026-05-31T10:00:00.000Z,-12.34,GBP,SAINSBURYS,RETAIL_STORES,CARD1`;
+const NOW = new Date("2026-06-01T12:00:00.000Z");
+const TWO_DAYS_AGO = new Date(NOW.getTime() - 48 * 3600_000).toISOString();
+
+/** Runs `p` on fake timers, moving the clock on until it settles. */
+async function driven<T>(p: Promise<T>): Promise<T> {
+  let settled = false;
+  p.then(
+    () => (settled = true),
+    () => (settled = true),
+  );
+  for (let i = 0; i < 2000 && !settled; i++) await vi.advanceTimersByTimeAsync(1_000);
+  return p;
+}
+
+describe("runSyncAll — the card export is asked for at the start", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: NOW, toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** An account with card extraction on and a card watermark two days old, in either mode. */
+  function cardSync(opts: {
+    mode?: "TRANSACTIONS" | "HOLDINGS";
+    cardLastSync?: string | null;
+    lastSync?: string | null;
+    post?: (n: number, posts: { timeFrom: string; timeTo: string }[]) => Res | Error | undefined;
+    mainFails?: boolean;
+    /** How long the main part's first call takes (ms on the fake clock). */
+    mainDelayMs?: number;
+  } = {}) {
+    const mode = opts.mode ?? "TRANSACTIONS";
+    const events: string[] = [];
+    const posts: { timeFrom: string; timeTo: string }[] = [];
+    let postCalls = 0;
+    let downloads = 0;
+    net(async (url: string, req: Req) => {
+      const u = String(url);
+      if (u.includes("/exports")) {
+        if (req.method === "POST") {
+          events.push("POST");
+          const failure = opts.post?.(++postCalls, posts);
+          if (failure instanceof Error) throw failure;
+          if (failure) return failure;
+          posts.push(JSON.parse(req.body!));
+          return jsonResponse({ reportId: 5 });
+        }
+        events.push("GET list");
+        return jsonResponse([{ ...FINISHED_REPORT, reportId: 5, timeFrom: "2000-01-01T00:00:00Z" }]);
+      }
+      if (u.includes("amazonaws.com")) {
+        events.push("download");
+        return textResponse(downloads++ === 0 ? CARD_CSV : CARD_HDR);
+      }
+      if (opts.mainDelayMs && (u.includes("/orders") || u.includes("/positions"))) {
+        await new Promise((r) => setTimeout(r, opts.mainDelayMs));
+      }
+      if (opts.mainFails && (u.includes("/orders") || u.includes("/positions"))) return textResponse("down", 500);
+      if (u.includes("account/summary")) return jsonResponse({ id: 99, currency: "GBP", cash: { availableToTrade: 250 } });
+      return mode === "HOLDINGS" ? routeHoldingsFetch(u) : routeFetch(u);
+    });
+    const made = makeCtx({
+      connections: [{ id: "c1", name: "Invest", accountId: "acc-1", trackingMode: mode }],
+      existingAccounts: [{ id: "acc-1", trackingMode: mode }],
+    });
+    const lastSync = opts.lastSync === undefined ? "2026-01-01T00:00:00.000Z" : opts.lastSync;
+    const cardLastSync = opts.cardLastSync === undefined ? TWO_DAYS_AGO : opts.cardLastSync;
+    made.storage.set("t212_sync_c1", JSON.stringify({ lastSync, cardLastSync, importedRefs: [] }));
+    made.storage.set("t212_settings", JSON.stringify({ env: "demo", extractCard: true }));
+    made.importFn.mockImplementation(async (acts: ActivityImport[]) => {
+      events.push(acts.some((a) => a.accountId === "acc-new") ? "import card" : "import main");
+      return { summary: { imported: acts.length, skipped: 0, duplicates: 0 } };
+    });
+    made.snapshotsSave.mockImplementation(async () => void events.push("snapshot"));
+    const cardLastSyncNow = () => JSON.parse(made.storage.get("t212_sync_c1")!).cardLastSync as string | null;
+    return { ...made, events, posts, cardLastSync: cardLastSyncNow, was: cardLastSync };
+  }
+  const run = (s: ReturnType<typeof cardSync>, onProgress?: (p: { message: string }) => void) =>
+    driven(runSyncAll(s.ctx as never, { onProgress }));
+
+  it("in TRANSACTIONS mode, asks before the first import and lists after the last main import", async () => {
+    const s = cardSync();
+    const messages: string[] = [];
+    const out = await run(s, (p) => messages.push(p.message));
+    expect(out.perAccount[0].error).toBeUndefined();
+    const ev = s.events;
+    expect(ev.indexOf("POST")).toBeGreaterThanOrEqual(0);
+    expect(ev.indexOf("POST")).toBeLessThan(ev.indexOf("import main"));
+    expect(ev.indexOf("GET list")).toBeGreaterThan(ev.lastIndexOf("import main"));
+    expect(ev.filter((e) => e === "POST")).toHaveLength(1);
+    expect(ev).toContain("import card");
+    expect(out.perAccount[0].log.join("\n")).toMatch(/Asking Trading 212 for card history since 2026-05-30; it is read once the rest of this account is synced\./);
+
+    // Nothing about card history is shown before the main import is done.
+    const lastMainImport = messages.map((m) => /^Importing activities/.test(m)).lastIndexOf(true);
+    const firstCard = messages.findIndex((m) => /card history/i.test(m));
+    expect(lastMainImport).toBeGreaterThanOrEqual(0);
+    expect(firstCard).toBeGreaterThan(lastMainImport);
+  });
+
+  it("in HOLDINGS mode, asks before the snapshot is saved and lists after it", async () => {
+    const s = cardSync({ mode: "HOLDINGS" });
+    const out = await run(s);
+    expect(out.perAccount[0].error).toBeUndefined();
+    expect(s.events.indexOf("POST")).toBeLessThan(s.events.indexOf("snapshot"));
+    expect(s.events.indexOf("GET list")).toBeGreaterThan(s.events.indexOf("snapshot"));
+    expect(s.events).toContain("import card");
+  });
+
+  it("takes the moment before the request as the end of the window and as the new watermark", async () => {
+    const s = cardSync({ mainDelayMs: 5_000 });
+    await run(s);
+    expect(s.posts).toHaveLength(1);
+    expect(s.posts[0]).toMatchObject({ timeFrom: TWO_DAYS_AGO, timeTo: NOW.toISOString() });
+    expect(s.cardLastSync()).toBe(NOW.toISOString());
+    // The sync went on well past that moment (the main part, then the 20 s Trading 212 is given).
+    expect(Date.now() - Date.parse(s.cardLastSync()!)).toBeGreaterThanOrEqual(20_000);
+  });
+
+  for (const [label, post] of [
+    ["answered", undefined],
+    ["refused", () => textResponse("no", 400)],
+  ] as const) {
+    it(`leaves the card watermark alone and makes no list call when the main part fails (the request ${label})`, async () => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (e: unknown) => unhandled.push(e);
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        const s = cardSync({ mainFails: true, post });
+        const out = await run(s);
+        await new Promise((r) => setImmediate(r)); // let Node look for unhandled rejections
+        expect(out.perAccount[0].error).toBeTruthy();
+        expect(s.events.filter((e) => e === "POST")).toHaveLength(1);
+        expect(s.events).not.toContain("GET list");
+        expect(s.cardLastSync()).toBe(TWO_DAYS_AGO);
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
+    });
+  }
+
+  it("imports the main rows and says the next sync retries when Trading 212 refuses the request", async () => {
+    const s = cardSync({ post: () => textResponse("bad window", 400) });
+    const out = await run(s);
+    const r = out.perAccount[0];
+    expect(r.error).toBeUndefined();
+    expect(r.imported).toBe(1);
+    expect(s.events).toContain("import main");
+    expect(s.events).not.toContain("import card");
+    expect(r.log.join("\n")).toMatch(/Card history incomplete \(an export failed\); the next sync retries it\./);
+    expect(s.cardLastSync()).toBe(TWO_DAYS_AGO);
+  });
+
+  it("asks again at the end when the request was lost on the connection, and imports the card rows", async () => {
+    // Down for longer than the broker's own retries (one try and three more), then back.
+    const s = cardSync({ post: (n) => (n <= 4 ? new Error("Failed to fetch") : undefined) });
+    const out = await run(s);
+    expect(out.perAccount[0].error).toBeUndefined();
+    expect(s.events.filter((e) => e === "POST")).toHaveLength(5);
+    expect(s.events).toContain("import card");
+    expect(s.posts).toHaveLength(1);
+    expect(s.cardLastSync()).toBe(s.posts[0].timeTo);
+  });
+
+  it("asks for nothing at the start when there is no card watermark yet, or a full backfill is due", async () => {
+    // A finished report covers every window, so no request is needed anywhere.
+    const noWatermark = cardSync({ cardLastSync: null });
+    await run(noWatermark);
+    expect(noWatermark.events).not.toContain("POST");
+    expect(noWatermark.events).toContain("import card");
+
+    const backfill = cardSync({ lastSync: null });
+    await run(backfill);
+    expect(backfill.events).not.toContain("POST");
+  });
+
+  it("does not ask when the card history was refreshed less than 3 hours ago", async () => {
+    const recent = new Date(NOW.getTime() - 60 * 60_000).toISOString();
+    const s = cardSync({ cardLastSync: recent });
+    const out = await run(s);
+    expect(s.events).not.toContain("POST");
+    expect(s.events).not.toContain("GET list");
+    expect(out.perAccount[0].log.join("\n")).toMatch(/Card history refreshed 60 min ago; next refresh in 120 min\./);
+    expect(s.cardLastSync()).toBe(recent);
+  });
+});
+
+// --- a dropped connection during a sync ---------------------------------------
+
+const lostConnection = () => new Error("Failed to fetch");
+
+describe("runSyncAll — repeats host calls after a lost connection", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: NOW, toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    net((url) => routeFetch(url));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const api = (m: { ctx: unknown }) => (m.ctx as { api: Record<string, Record<string, unknown>> }).api;
+  const savedResult = (storage: Map<string, string>) => JSON.parse(storage.get(lastResultKey("c1")) ?? "null");
+
+  it("gets through two drops of a read after the card step (the failure that was reported)", async () => {
+    const s = (() => {
+      // The card rig of the section above, in TRANSACTIONS mode.
+      const events: string[] = [];
+      net(async (url: string, req: Req) => {
+        const u = String(url);
+        if (u.includes("/exports")) {
+          return req.method === "POST"
+            ? jsonResponse({ reportId: 5 })
+            : jsonResponse([{ ...FINISHED_REPORT, reportId: 5, timeFrom: "2000-01-01T00:00:00Z" }]);
+        }
+        if (u.includes("amazonaws.com")) return textResponse(CARD_CSV);
+        if (u.includes("account/summary")) return jsonResponse({ id: 99, currency: "GBP" });
+        return routeFetch(u);
+      });
+      const made = makeCtx({});
+      made.storage.set("t212_sync_c1", JSON.stringify({ lastSync: "2026-01-01T00:00:00.000Z", cardLastSync: TWO_DAYS_AGO, importedRefs: [] }));
+      made.storage.set("t212_settings", JSON.stringify({ env: "demo", extractCard: true }));
+      made.importFn.mockImplementation(async (acts: ActivityImport[]) => {
+        if (acts.some((a) => a.accountId === "acc-new")) events.push("card imported");
+        return { summary: { imported: acts.length, skipped: 0, duplicates: 0 } };
+      });
+      return { ...made, events };
+    })();
+    let drops = 0;
+    api(s).activities.getAll = async () => {
+      if (s.events.includes("card imported") && drops < 2) {
+        drops++;
+        throw lostConnection();
+      }
+      return [];
+    };
+
+    const out = await driven(runSyncAll(s.ctx as never));
+    expect(drops).toBe(2);
+    expect(out.perAccount[0].error).toBeUndefined();
+  });
+
+  it("links a pair even though the list of accounts drops once while linking", async () => {
+    const rows: Record<string, Record<string, unknown>[]> = {
+      "acc-1": [{ id: "dep", accountId: "acc-1", activityType: "DEPOSIT", date: new Date("2026-03-02T10:00:00Z"), amount: "500", currency: "EUR" }],
+      bank: [{ id: "w1", accountId: "bank", activityType: "WITHDRAWAL", date: new Date("2026-03-01T09:00:00Z"), amount: "500", currency: "EUR", comment: "Trading TwoOneTwo 4098937" }],
+    };
+    const m = makeCtx({ existingAccounts: [{ id: "acc-1", providerAccountId: "4098937" }, { id: "bank", providerAccountId: "m1" }] });
+    let dropped = false;
+    api(m).accounts.getAll = async () => {
+      // The first call once the main rows are in is the one that links them.
+      if (m.importFn.mock.calls.length > 0 && !dropped) {
+        dropped = true;
+        throw lostConnection();
+      }
+      return [
+        { id: "acc-1", provider: "trading212-addon", providerAccountId: "4098937", accountType: "SECURITIES" },
+        { id: "bank", provider: "monzo-addon", providerAccountId: "m1", accountType: "CASH" },
+      ];
+    };
+    const links: [string, string][] = [];
+    Object.assign(api(m).activities, {
+      getAll: async (id: string) => rows[id] ?? [],
+      getTransferPair: async () => null,
+      saveMany: async () => ({ errors: [] }),
+      linkTransfer: async (o: string, i: string) => void links.push([o, i]),
+    });
+
+    await driven(runSyncAll(m.ctx as never));
+    expect(dropped).toBe(true);
+    expect(links).toEqual([["w1", "dep"]]);
+  });
+
+  it("saves the result of an account that failed with a 401 although storage drops twice while saving it", async () => {
+    net((url) => (String(url).includes("/orders") ? textResponse("no", 401) : routeFetch(url)));
+    const m = makeCtx({});
+    const set = api(m).storage.set as (k: string, v: string) => Promise<void>;
+    let drops = 0;
+    api(m).storage.set = async (k: string, v: string) => {
+      if (k === lastResultKey("c1") && drops < 2) {
+        drops++;
+        throw lostConnection();
+      }
+      return set(k, v);
+    };
+
+    const out = await driven(runSyncAll(m.ctx as never));
+    expect(drops).toBe(2);
+    expect(out.perAccount[0].error).toBe("Trading 212 rejected this API key. Check it in Settings.");
+    const saved = savedResult(m.storage);
+    expect(saved.error).toBe(out.perAccount[0].error);
+    expect(saved.log.join("\n")).toContain("Error: Trading 212 rejected this API key");
+  });
+
+  it("saves the failed result when a read stays down until the account gives up and then comes back", async () => {
+    const m = makeCtx({});
+    const getAll = api(m).activities.getAll as () => Promise<unknown[]>;
+    let calls = 0;
+    // Down for 100 s from the start: longer than the 90 s a read gets.
+    api(m).activities.getAll = async () => {
+      calls++;
+      if (Date.now() - NOW.getTime() < 100_000) throw lostConnection();
+      return getAll();
+    };
+
+    const out = await driven(runSyncAll(m.ctx as never));
+    expect(calls).toBeGreaterThan(5); // repeated, not given up on at once
+    expect(Date.now() - NOW.getTime()).toBeGreaterThanOrEqual(90_000);
+    expect(out.perAccount[0].error).toBe("Failed to fetch");
+    expect(savedResult(m.storage).error).toBe("Failed to fetch");
+  });
+
+  it("starts although the settings read drops once at the start", async () => {
+    const m = makeCtx({});
+    const get = api(m).storage.get as (k: string) => Promise<string | null>;
+    let dropped = false;
+    api(m).storage.get = async (k: string) => {
+      if (k === KEYS.settings && !dropped) {
+        dropped = true;
+        throw lostConnection();
+      }
+      return get(k);
+    };
+
+    const out = await driven(runSyncAll(m.ctx as never));
+    expect(dropped).toBe(true);
+    expect(out.perAccount[0].error).toBeUndefined();
+    expect(out.perAccount[0].imported).toBe(1);
+  });
+
+  it("saves the activity feed of the dashboard although storage drops once", async () => {
+    const m = makeCtx({});
+    const set = api(m).storage.set as (k: string, v: string) => Promise<void>;
+    let drops = 0;
+    api(m).storage.set = async (k: string, v: string) => {
+      if (k === KEYS.lastSteps && drops < 1) {
+        drops++;
+        throw lostConnection();
+      }
+      return set(k, v);
+    };
+    const { result } = renderHook(() => useSync(m.ctx as never));
+    await act(async () => {
+      await driven(result.current.syncAll());
+    });
+    expect(drops).toBe(1);
+    expect(JSON.parse(m.storage.get(KEYS.lastSteps) ?? "[]").length).toBeGreaterThan(0);
+  });
+});
+
+describe("runSyncAll — a connection lost while Wealthfolio saves rows", () => {
+  const DEPOSIT_TIME = "2026-05-20T10:00:00.000Z";
+  const deposit = (reference: string) => ({ type: "DEPOSIT", amount: 50, currency: "GBP", dateTime: DEPOSIT_TIME, reference });
+  const LAST_SYNC = "2026-01-01T00:00:00.000Z";
+
+  it("does not take a new deposit for the identical one the account already holds: nothing is recorded, the watermark stays, and the next sync stores exactly one more", async () => {
+    const host = new FakeWealthfolio([{ id: "acc-1", name: "Invest", currency: "GBP", trackingMode: "TRANSACTIONS" }]);
+    host.storage.set("t212_settings", JSON.stringify({ env: "demo" }));
+    host.storage.set("t212_connections", JSON.stringify([{ id: "c1", name: "Invest", accountId: "acc-1" }]));
+    host.storage.set("t212_sync_c1", JSON.stringify({ lastSync: LAST_SYNC, importedRefs: [] }));
+    host.secrets.set("t212_auth_c1", btoa("kid-c1:sec"));
+    net((url) =>
+      String(url).includes("/history/transactions")
+        ? jsonResponse({ items: [deposit("NEW"), deposit("OLD")], nextPagePath: null })
+        : jsonResponse({ items: [], nextPagePath: null }),
+    );
+    (host.ctx.api as unknown as { network: { request: (r: Req) => Promise<Res> } }).network.request = async (req) => netHandler(req.url, req);
+    // The account already holds a deposit with the same content, imported some other way.
+    await new ActivityImporter(host.ctx).importRows([[mapTransactionToActivity(deposit("OLD") as never, "acc-1")]]);
+    expect(host.rows("acc-1")).toHaveLength(1);
+
+    // The connection drops on the way back from the first import call, before Wealthfolio stored anything.
+    const realImport = host.ctx.api.activities.import;
+    let dropped = false;
+    host.ctx.api.activities.import = (async (rows: ActivityImport[]) => {
+      if (!dropped) {
+        dropped = true;
+        throw new Error("Failed to fetch");
+      }
+      return realImport(rows);
+    }) as typeof realImport;
+
+    const first = await runSyncAll(host.ctx, {});
+    expect(dropped).toBe(true);
+    expect(first.perAccount[0].error).toMatch(/The connection dropped while Wealthfolio was saving 1 row, and not all of them are there yet/);
+    expect(refsOf(host.storage, "c1")).not.toContain("t212-txn-NEW");
+    expect(JSON.parse(host.storage.get("t212_sync_c1")!).lastSync).toBe(LAST_SYNC);
+    expect(host.rows("acc-1")).toHaveLength(1);
+
+    const second = await runSyncAll(host.ctx, {});
+    expect(second.perAccount[0].error).toBeUndefined();
+    expect(host.rows("acc-1")).toHaveLength(2);
+    expect(JSON.parse(host.storage.get("t212_sync_c1")!).lastSync).not.toBe(LAST_SYNC);
   });
 });

@@ -5,6 +5,7 @@ import {
   brokeredRequest,
   header,
   parseCsv,
+  retryDelayMs,
   withQuery,
   type BrokerOptions,
 } from "@wf-addons/kit";
@@ -36,9 +37,30 @@ export const MIN_SPLIT_WINDOW_MS = 7 * DAY_MS;
 
 const MAX_REDIRECTS = 3;
 
+/** Trading 212 allows one list call a minute: how long to wait after one whose answer says nothing better. */
+const LIST_LIMIT_MS = 65_000;
+/** Exports usually finish in 10-15 s, and a check that comes too early costs a whole minute. */
+const FIRST_CHECK_MS = 20_000;
+const EXPORT_DEADLINE_MS = 10 * 60 * 1000;
+
+const ALL_DATA = {
+  includeDividends: true,
+  includeInterest: true,
+  includeOrders: true,
+  includeTransactions: true,
+};
+
+/** An export Trading 212 accepted: its id, and when (ms) it answered. */
+export interface RequestedExport {
+  reportId: number;
+  acceptedAt: number;
+}
+
 export interface ExportOptions {
   timeFrom?: string;
   timeTo?: string;
+  /** An export already asked for with {@link Trading212Client.startExport} for this window. */
+  requested?: Promise<RequestedExport>;
   /** Pre-fetched report list so a multi-window backfill doesn't hammer the 1/min list endpoint. */
   knownReports?: ExportReport[];
   /** Receives human-readable notes (e.g. "window too large — splitting") for the sync log. */
@@ -70,6 +92,9 @@ export function isForbidden(err: unknown): boolean {
  */
 export class Trading212Client {
   private readonly sleep: (ms: number) => Promise<void>;
+  private readonly now: () => number;
+  /** Earliest moment the export list may be called again (ms), from the last answer's headers. */
+  private listAllowedAt = 0;
 
   constructor(
     private readonly ctx: AddonContext,
@@ -77,6 +102,7 @@ export class Trading212Client {
     private readonly broker: BrokerOptions = {},
   ) {
     this.sleep = broker.sleep ?? defaultSleep;
+    this.now = broker.now ?? Date.now;
   }
 
   private base(): string {
@@ -90,6 +116,7 @@ export class Trading212Client {
       params?: Record<string, string | number | undefined>;
       body?: unknown;
       timeoutSecs?: number;
+      onResponse?: (res: Awaited<ReturnType<typeof brokeredRequest>>) => void;
     } = {},
   ): Promise<T> {
     const res = await brokeredRequest(
@@ -104,6 +131,7 @@ export class Trading212Client {
       },
       this.broker,
     );
+    init.onResponse?.(res);
     if (res.status === 401) throw new HttpError(401, res.body, "UNAUTHORIZED");
     if (res.status === 403) {
       throw new HttpError(
@@ -164,7 +192,29 @@ export class Trading212Client {
   }
 
   listExports(): Promise<ExportReport[]> {
-    return this.json<ExportReport[]>("history/exports", { timeoutSecs: EXPORT_TIMEOUT_SECS });
+    return this.json<ExportReport[]>("history/exports", {
+      timeoutSecs: EXPORT_TIMEOUT_SECS,
+      onResponse: (res) => {
+        // The answer says when the limit resets; a little after that the next call is safe.
+        const now = this.now();
+        this.listAllowedAt = now + Math.min(retryDelayMs(res, LIST_LIMIT_MS, now) + 1_000, LIST_LIMIT_MS);
+      },
+    });
+  }
+
+  /**
+   * Asks Trading 212 for an export of every data type, without waiting for it. Pass the promise as
+   * `requested` to {@link runExport} later, so the report is made while other work goes on.
+   */
+  startExport(span: { timeFrom?: string; timeTo?: string }): Promise<RequestedExport> {
+    const requested = this.requestExport({
+      dataIncluded: ALL_DATA,
+      timeFrom: span.timeFrom,
+      timeTo: span.timeTo,
+    }).then(({ reportId }) => ({ reportId, acceptedAt: this.now() }));
+    // Whoever awaits it gets the error; one nobody awaits is not an unhandled rejection.
+    requested.catch(() => {});
+    return requested;
   }
 
   /**
@@ -211,22 +261,16 @@ export class Trading212Client {
    * Reuses an already-Finished report if one covers the window, or waits on an in-flight
    * one, before POSTing a new request — respecting the 1/30 s POST and 1/min list limits.
    *
-   * @param pollMs       Delay between status polls (default 65 s — the 1/min limit).
-   * @param firstPollMs  Delay before the first poll. Exports usually finish in ~10-15 s, and a
-   *   poll that comes too early costs a whole `pollMs`, so it leaves some room.
+   * Checks whether the report is done 20 s after Trading 212 accepted it and then each time its
+   * rate limit resets (at most 65 s apart). With `opts.requested` the export was asked for earlier.
    */
-  runExport(opts: ExportOptions = {}, pollMs = 65_000, firstPollMs = 20_000): Promise<string> {
-    return this.exportWindow(opts, pollMs, firstPollMs, new Set());
+  runExport(opts: ExportOptions = {}): Promise<string> {
+    return this.exportWindow(opts, new Set());
   }
 
-  private async exportWindow(
-    opts: ExportOptions,
-    pollMs: number,
-    firstPollMs: number,
-    tooLargeReports: Set<number>,
-  ): Promise<string> {
+  private async exportWindow(opts: ExportOptions, tooLargeReports: Set<number>): Promise<string> {
     try {
-      return await this.exportOnce(opts, pollMs, firstPollMs, tooLargeReports);
+      return await this.exportOnce(opts, tooLargeReports);
     } catch (err) {
       if (!isTooLarge(err)) throw err;
       const from = opts.timeFrom ? Date.parse(opts.timeFrom) : NaN;
@@ -242,15 +286,11 @@ export class Trading212Client {
       const midIso = new Date(mid).toISOString();
       opts.onNote?.(`Export ${label} exceeds the 2 MB response limit — splitting at ${midIso.slice(0, 10)}.`);
       const first = await this.exportWindow(
-        { ...opts, timeFrom: new Date(from).toISOString(), timeTo: midIso },
-        pollMs,
-        firstPollMs,
+        { ...opts, requested: undefined, timeFrom: new Date(from).toISOString(), timeTo: midIso },
         tooLargeReports,
       );
       const second = await this.exportWindow(
-        { ...opts, timeFrom: midIso, timeTo: opts.timeTo ?? new Date(to).toISOString() },
-        pollMs,
-        firstPollMs,
+        { ...opts, requested: undefined, timeFrom: midIso, timeTo: opts.timeTo ?? new Date(to).toISOString() },
         tooLargeReports,
       );
       return mergeCsv(first, second);
@@ -267,77 +307,75 @@ export class Trading212Client {
     }
   }
 
-  private async exportOnce(
-    opts: ExportOptions,
-    pollMs: number,
-    firstPollMs: number,
-    tooLargeReports: Set<number>,
-  ): Promise<string> {
-    const wantFrom = opts.timeFrom ? Date.parse(opts.timeFrom) : NaN;
-    const wantTo = opts.timeTo ? Date.parse(opts.timeTo) : NaN;
-    // Only reuse a report that covers the window AND includes every data type: one
-    // exported elsewhere with, say, orders only would silently drop dividends and cash.
-    const covers = (r: ExportReport) =>
-      !tooLargeReports.has(r.reportId) &&
-      includesAll(r) &&
-      (!opts.timeFrom || Date.parse(r.timeFrom) <= wantFrom) &&
-      (!opts.timeTo || Date.parse(r.timeTo) >= wantTo);
-
-    const existing = opts.knownReports ?? (await this.listExports());
-    const done = existing.find((r) => r.status === "Finished" && r.downloadLink && covers(r));
-    let reuseFailed = false;
-    if (done) {
+  private async exportOnce(opts: ExportOptions, tooLargeReports: Set<number>): Promise<string> {
+    const span = { timeFrom: opts.timeFrom, timeTo: opts.timeTo };
+    let requested: RequestedExport | undefined;
+    if (opts.requested) {
       try {
-        return await this.downloadReport(done, tooLargeReports);
+        requested = await opts.requested;
       } catch (err) {
-        // An older report's signed link may have expired (the storage host answers 4xx):
-        // request a fresh export instead. Anything else is a real failure.
-        const expired = err instanceof HttpError && err.status >= 400 && err.status < 500;
-        if (!expired) throw err;
-        opts.onNote?.(`Reusing export ${done.reportId} failed (${err instanceof Error ? err.message : String(err)}) — requesting a new one.`);
-        reuseFailed = true;
+        // Trading 212 answered: asking again would get the same answer. Anything else is a request
+        // that was lost on the way, and no earlier report can cover a window that ends now.
+        if (err instanceof HttpError) throw err;
+        requested = await this.startExport(span);
       }
     }
 
-    // Wait on an in-progress report rather than POSTing a duplicate.
-    const inFlight = reuseFailed
-      ? undefined
-      : existing.find(
-          (r) => (r.status === "Queued" || r.status === "Processing" || r.status === "Running") && covers(r),
-        );
+    if (!requested) {
+      const wantFrom = opts.timeFrom ? Date.parse(opts.timeFrom) : NaN;
+      const wantTo = opts.timeTo ? Date.parse(opts.timeTo) : NaN;
+      // Only reuse a report that covers the window AND includes every data type: one
+      // exported elsewhere with, say, orders only would silently drop dividends and cash.
+      const covers = (r: ExportReport) =>
+        !tooLargeReports.has(r.reportId) &&
+        includesAll(r) &&
+        (!opts.timeFrom || Date.parse(r.timeFrom) <= wantFrom) &&
+        (!opts.timeTo || Date.parse(r.timeTo) >= wantTo);
 
-    let reportId: number;
-    if (inFlight) {
-      reportId = inFlight.reportId;
-    } else {
-      const result = await this.requestExport({
-        dataIncluded: {
-          includeDividends: true,
-          includeInterest: true,
-          includeOrders: true,
-          includeTransactions: true,
-        },
-        timeFrom: opts.timeFrom,
-        timeTo: opts.timeTo,
-      });
-      reportId = result.reportId;
+      const existing = opts.knownReports ?? (await this.listExports());
+      const done = existing.find((r) => r.status === "Finished" && r.downloadLink && covers(r));
+      let reuseFailed = false;
+      if (done) {
+        try {
+          return await this.downloadReport(done, tooLargeReports);
+        } catch (err) {
+          // An older report's signed link may have expired (the storage host answers 4xx):
+          // request a fresh export instead. Anything else is a real failure.
+          const expired = err instanceof HttpError && err.status >= 400 && err.status < 500;
+          if (!expired) throw err;
+          opts.onNote?.(`Reusing export ${done.reportId} failed (${err instanceof Error ? err.message : String(err)}) — requesting a new one.`);
+          reuseFailed = true;
+        }
+      }
+
+      // Wait on an in-progress report rather than POSTing a duplicate.
+      const inFlight = reuseFailed
+        ? undefined
+        : existing.find(
+            (r) => (r.status === "Queued" || r.status === "Processing" || r.status === "Running") && covers(r),
+          );
+      requested = inFlight ? { reportId: inFlight.reportId, acceptedAt: this.now() } : await this.startExport(span);
     }
+    const { reportId, acceptedAt } = requested;
 
-    // Poll until the report finishes or we hit the 10-minute cap.
-    const deadline = Date.now() + 10 * 60 * 1000;
-    let firstPoll = true;
-    while (Date.now() < deadline) {
-      await this.sleep(firstPoll ? Math.min(firstPollMs, pollMs) : pollMs);
-      firstPoll = false;
+    // Collecting starts here, so a long main part before it does not eat into the ten minutes.
+    const deadline = this.now() + EXPORT_DEADLINE_MS;
+    for (let first = true; ; first = false) {
+      const wait = Math.max(first ? acceptedAt + FIRST_CHECK_MS : 0, this.listAllowedAt) - this.now();
+      if (wait > 0) await this.sleep(wait);
       const reports = await this.listExports();
       const report = reports.find((r) => r.reportId === reportId);
-      if (!report) continue;
-      if (report.status === "Finished" && report.downloadLink) {
-        return this.downloadReport(report, tooLargeReports);
+      if (report) {
+        if (report.status === "Finished" && report.downloadLink) {
+          return this.downloadReport(report, tooLargeReports);
+        }
+        if (report.status === "Failed" || report.status === "Canceled") {
+          throw new Error(`Trading 212 export ${report.status.toLowerCase()}`);
+        }
       }
-      if (report.status === "Failed" || report.status === "Canceled") {
-        throw new Error(`Trading 212 export ${report.status.toLowerCase()}`);
-      }
+      if (this.now() >= deadline) break;
+      const next = Math.ceil(Math.max(0, this.listAllowedAt - this.now()) / 1000);
+      opts.onNote?.(`Trading 212 had not finished the export yet; checking again in ${next} s.`);
     }
     throw new Error("Trading 212 export timed out after 10 minutes");
   }

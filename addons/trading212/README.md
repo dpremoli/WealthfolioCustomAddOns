@@ -253,13 +253,20 @@ per-account **Reset** button in Settings to force a full re-scan of that account
 Trading 212 enforces strict per-endpoint limits (instruments 1/50s, history
 6/min, account 1/5s). The client backs off and retries on `429`, honouring
 `Retry-After` / `x-ratelimit-reset`, so a first sync of a long history can take a
-little while. The limits are per API key, so your accounts sync side by side, and activities
+little while. The limits are per account, not per API key, so your accounts sync side by side
+(two connections for the same Trading 212 account would share them), and activities
 are imported up to 1,000 per call (each call makes Wealthfolio recalculate the portfolio).
 
 Card transactions only exist in CSV exports, and Trading 212 takes 15–80 s to prepare each
 export under its rate limits. So recent card history is refreshed **at most every 3 hours**
 (the sync log says when the next refresh is due), an account whose card history turns out
 to be empty is not walked again, and Stocks ISA connections never export card history.
+When a refresh is due, the sync **asks Trading 212 for the export at the start** and reads it once
+the rest of the account is synced, so the report is usually ready by then. It then checks when
+Trading 212's own limit says the next check is allowed (at most a minute apart, never more often:
+Trading 212 refuses it) instead of waiting a fixed minute. The first card history, which goes back
+years, is as slow as before: it is asked for window by window, and each window can take a minute or
+more.
 Connections carried over from v1 are recognised as ISA by their name (e.g.
 "Trading 212 (ISA)").
 
@@ -356,6 +363,19 @@ never a separate fee.
 - Requests can only reach the hosts declared in the manifest, over HTTPS.
 
 ---
+
+## Upgrading to 2.8.2
+
+- **A dropped connection no longer fails an account.** When Wealthfolio loses the connection to
+  its server in the middle of a sync (a laptop that wakes from sleep, a flaky network), the calls that only
+  read, or save the same value again, are repeated for up to about 90 seconds in total, and the
+  result of the sync is saved within 30 more. Saving activities is never repeated blindly: the sync reads
+  what the account holds afterwards and records only what is really there, so no row is saved twice
+  or lost; if some are missing it says so, and the next sync adds them.
+- **Card history is asked for at the start of a refresh** and checked when Trading 212's rate limit
+  allows, so a sync that refreshes card spending should finish sooner. The first card history is as
+  slow as before.
+- Nothing to do when you update.
 
 ## Upgrading to 2.8.0
 

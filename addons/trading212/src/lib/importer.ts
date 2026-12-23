@@ -1,5 +1,13 @@
 import type { ActivityImport, AddonContext, ImportActivitiesResult } from "@wealthfolio/addon-sdk";
-import { contentKey, errText, reasonOf, selectNewActivities, type ExistingActivityLike, type RefusedUnit } from "@wf-addons/kit";
+import {
+  contentKey,
+  errText,
+  isConnectionLost,
+  reasonOf,
+  selectNewActivities,
+  type ExistingActivityLike,
+  type RefusedUnit,
+} from "@wf-addons/kit";
 
 /**
  * Rows per checkImport/import call. Wealthfolio has no row cap for add-on imports (the web
@@ -224,6 +232,8 @@ export class ActivityImporter {
         throw new Error(`checkImport returned ${checked.length} rows for ${sent.length}`);
       }
     } catch (e) {
+      // A lost connection says nothing about any row: halving would only send the same rows again.
+      if (isConnectionLost(e)) throw e;
       if (units.length > 1) {
         const [a, b] = halves(units);
         await this.check(a, out);
@@ -263,6 +273,10 @@ export class ActivityImporter {
     try {
       res = await this.ctx.api.activities.import(sent);
     } catch (e) {
+      // The answer was lost, not the rows: they may be stored. Read the account, and never send them again.
+      if (isConnectionLost(e)) {
+        return this.settleByReading(sent, [], false, out, `the connection dropped (${errText(e)})`, true);
+      }
       return this.splitOrReject(units, out, `import refused it: ${errText(e)}`);
     }
     const rows = res.activities ?? [];
@@ -338,6 +352,13 @@ export class ActivityImporter {
    * Decides what happened to `sent` from the accounts themselves, read again after the call: a row
    * the account now holds more of (by content) than before was stored; one it held before was
    * already there; one it does not hold was not saved.
+   *
+   * `strict` is for a call whose answer was lost: a row counts as stored only if the account holds more
+   * of its content than before the call. "It was there before" is not enough, or a new row identical to
+   * an old one would be recorded as imported and never imported again. If any row is left, this throws,
+   * so nothing is recorded and the watermark stays: the next sync counts what the account holds. (A second
+   * writer adding an identical row to the same account in that moment would make an unsaved row look
+   * stored; the same goes for two syncs of one account at once.)
    */
   private async settleByReading(
     sent: ActivityImport[],
@@ -345,6 +366,7 @@ export class ActivityImporter {
     perRow: boolean,
     out: ImportOutcome,
     why: string,
+    strict = false,
   ): Promise<void> {
     const accounts = [...new Set(sent.map((a) => a.accountId))];
     const added = new Map<string, number>();
@@ -365,6 +387,7 @@ export class ActivityImporter {
       this.existing.set(accountId, now);
     }
     let any = false;
+    let unsaved = 0;
     sent.forEach((a, i) => {
       const k = `${a.accountId}|${contentKey(a)}`;
       if ((added.get(k) ?? 0) > 0) {
@@ -375,6 +398,8 @@ export class ActivityImporter {
           out.accounted.push(a.id);
           out.importedIds.push(a.id);
         }
+      } else if (strict) {
+        unsaved++;
       } else if (perRow && rows[i].isValid === false) {
         out.rejected.push({ activity: a, reason: reasonOf(rows[i]) });
       } else if ((before.get(k) ?? 0) > 0) {
@@ -385,6 +410,12 @@ export class ActivityImporter {
       }
     });
     if (any) this.lastWriteAt = Date.now();
+    if (unsaved > 0) {
+      throw new Error(
+        `The connection dropped while Wealthfolio was saving ${sent.length} row${sent.length === 1 ? "" : "s"}, and not all of them are there yet. ` +
+          "The next sync checks again and adds what is missing.",
+      );
+    }
   }
 
   /** Halves a call that failed as a whole to find the rows behind it; a single unit is rejected. */

@@ -63,7 +63,7 @@ export function PayslipPageView({
 
   return (
     <div
-      className="rounded-sm border border-neutral-300 bg-white text-black shadow-md"
+      className="rounded-sm border border-border bg-white text-black shadow-md"
       style={{ width: fit === "width" ? "100%" : "auto", maxWidth: "100%", margin: "0 auto", boxSizing: "border-box" }}
     >
       <svg

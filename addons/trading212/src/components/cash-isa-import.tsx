@@ -114,7 +114,7 @@ export function CashIsaImport({ ctx, newAccountName = DEFAULT_CASH_ISA_NAME }: C
         <Label>CSV exports</Label>
         <div className="flex flex-wrap items-center gap-3">
           <Button variant="outline" onClick={() => fileRef.current?.click()} disabled={isImporting}>
-            <Icons.Import size={14} className="me-1" weight="bold" />
+            <Icons.Import size={14} className="me-1" weight="duotone" aria-hidden="true" />
             {files.length > 0 ? "Add more files" : "Choose CSV files"}
           </Button>
           {files.length === 0 && (
@@ -145,7 +145,7 @@ export function CashIsaImport({ ctx, newAccountName = DEFAULT_CASH_ISA_NAME }: C
           {files.map((f) => (
             <li key={f.key} className="flex items-center justify-between gap-2 px-3 py-2">
               <span className="flex min-w-0 items-center gap-2">
-                <Icons.FileText size={14} weight="duotone" className="text-muted-foreground shrink-0" />
+                <Icons.FileText size={14} weight="duotone" className="text-muted-foreground shrink-0" aria-hidden="true" />
                 <span className="truncate">{f.name}</span>
               </span>
               <span className="flex shrink-0 items-center gap-2">
@@ -161,7 +161,7 @@ export function CashIsaImport({ ctx, newAccountName = DEFAULT_CASH_ISA_NAME }: C
                   disabled={isImporting}
                   onClick={() => setFiles((prev) => prev.filter((p) => p.key !== f.key))}
                 >
-                  <Icons.Close size={12} />
+                  <Icons.Close size={12} aria-hidden="true" />
                 </Button>
               </span>
             </li>
@@ -219,12 +219,12 @@ export function CashIsaImport({ ctx, newAccountName = DEFAULT_CASH_ISA_NAME }: C
         <Button onClick={doImport} disabled={isImporting || !cashIsa}>
           {isImporting ? (
             <>
-              <Icons.Spinner size={14} className="me-1 animate-spin" />
+              <Icons.Spinner size={14} className="me-1 animate-spin" aria-hidden="true" />
               Importing…
             </>
           ) : (
             <>
-              <Icons.Import size={14} className="me-1" weight="bold" />
+              <Icons.Import size={14} className="me-1" weight="duotone" aria-hidden="true" />
               Import {parsed.activities.length} rows
             </>
           )}

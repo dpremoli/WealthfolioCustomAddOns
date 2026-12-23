@@ -1,6 +1,7 @@
 import type { AddonContext } from "@wealthfolio/addon-sdk";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlertFeedback, Button, Input, Label } from "@wealthfolio/ui";
+import { Notice, StatusMessage } from "@wf-addons/kit/ui";
 import { useState, type FormEvent } from "react";
 import { CASH_ISA_QUERY_KEY, useCashIsa } from "../hooks/use-cash-isa";
 import { setCashIsaRefs, syncCashIsaFromBank } from "../lib/cash-isa";
@@ -51,7 +52,6 @@ export function CashIsaBankRef({ ctx }: { ctx: AddonContext }) {
         <div className="flex gap-2">
           <Input
             id="t212-cash-isa-ref"
-
             inputMode="numeric"
             autoComplete="off"
             placeholder="12345678"
@@ -68,13 +68,14 @@ export function CashIsaBankRef({ ctx }: { ctx: AddonContext }) {
           CSV still has the last word: if it shows a different amount, the added row is removed.
         </p>
       </form>
-      {message && (
-        <AlertFeedback variant={message.variant} title={message.variant === "error" ? "Bank reference" : "Saved"}>
+      {message?.variant === "success" && <StatusMessage tone="success">{message.text}</StatusMessage>}
+      {message?.variant === "error" && (
+        <AlertFeedback variant="error" title="Bank reference">
           {message.text}
         </AlertFeedback>
       )}
       {cashIsa.unmatched.length > 0 && (
-        <AlertFeedback variant="warning" title="Bank transfers that don't match the CSV">
+        <Notice tone="warning" title="Bank transfers that don't match the CSV">
           These quote the Cash ISA's reference, but its CSV shows no equal amount within 3 days. Part of
           the money may have gone to another Trading 212 account, or the CSV may not cover that date.
           <ul className="list-disc ps-5">
@@ -84,7 +85,7 @@ export function CashIsaBankRef({ ctx }: { ctx: AddonContext }) {
               </li>
             ))}
           </ul>
-        </AlertFeedback>
+        </Notice>
       )}
     </div>
   );

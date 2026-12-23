@@ -8,7 +8,7 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-  Badge,
+  AlertFeedback,
   Button,
   Card,
   CardContent,
@@ -17,8 +17,8 @@ import {
 } from "@wealthfolio/ui";
 import { Fragment, useEffect, useState } from "react";
 import { addonRoute, type AddonPageProps } from "@wf-addons/kit";
-import { PageShell, SyncActivity, type SyncPhase } from "@wf-addons/kit/ui";
-import { ADDON_ID, SETTINGS_ADD_CASH_ISA } from "../constants";
+import { Notice, PageShell, StatTiles, SyncActivity, type SyncPhase } from "@wf-addons/kit/ui";
+import { ADDON_ID } from "../constants";
 import { useSync } from "../hooks/use-sync";
 import { activeCardAccountId, ensureMigrated, getConnections, getSettings } from "../hooks/use-config";
 import type { SyncPhaseId, SyncResult, T212TrackingMode } from "../types";
@@ -27,10 +27,11 @@ import { CardAccountCard, CashIsaCard } from "../components/account-cards";
 import { useCashIsa } from "../hooks/use-cash-isa";
 
 const PHASES: SyncPhase<SyncPhaseId>[] = [
-  { phase: "export", label: "Fetching", icon: "Download" },
-  { phase: "map", label: "Matching", icon: "Search" },
-  { phase: "import", label: "Importing", icon: "Import" },
-  { phase: "done", label: "Done", icon: "CheckCircle" },
+  { phase: "export", label: "Fetch", icon: "Download" },
+  { phase: "map", label: "Match", icon: "Search" },
+  { phase: "import", label: "Import", icon: "Import" },
+  // Holdings and cash are compared with Trading 212's in this phase: it is not over yet.
+  { phase: "done", label: "Check", icon: "CheckCircle" },
 ];
 
 interface ModeDrift {
@@ -168,43 +169,35 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
         description="Sync your Trading 212 activity into Wealthfolio."
         actions={
           <>
-            <Button className="flex-1 sm:flex-none" variant="outline" size="lg" onClick={openSettings}>
-              <Icons.Settings size={16} className="me-1" weight="duotone" />
+            <Button className="flex-1 sm:flex-none" variant="outline" onClick={openSettings}>
+              <Icons.Settings size={16} className="me-1" weight="duotone" aria-hidden="true" />
               Settings
             </Button>
-            <Button className="flex-1 sm:flex-none" onClick={handleSync} disabled={!canSync} size="lg">
-              <Icons.Refresh size={16} className={`me-1 ${isSyncing ? "animate-spin" : ""}`} weight="bold" />
-              {isSyncing ? "Syncing…" : "Sync All"}
+            <Button className="flex-1 sm:flex-none" onClick={handleSync} disabled={!canSync}>
+              <Icons.Refresh size={16} className={`me-1 ${isSyncing ? "animate-spin" : ""}`} weight="duotone" aria-hidden="true" />
+              {isSyncing ? "Syncing…" : "Sync now"}
             </Button>
           </>
         }
       >
         {error && (
-          <Card className="border-destructive">
-            <CardContent className="pt-6 flex items-start gap-2 text-sm" role="alert">
-              <Icons.AlertTriangle size={18} className="shrink-0 text-destructive" weight="duotone" />
-              <span>{error}</span>
-            </CardContent>
-          </Card>
+          <AlertFeedback variant="error" title="Sync failed">
+            {error}
+          </AlertFeedback>
         )}
 
         {needCredentials.length > 0 && (
-          <Card className="border-warning/40">
-            <CardContent className="flex flex-wrap items-center justify-between gap-3 pt-6 text-sm">
-              <div className="flex items-start gap-2">
-                <Icons.AlertTriangle size={18} className="mt-0.5 shrink-0 text-warning" weight="duotone" />
-                <span>
-                  {needCredentials.map((c) => c.name).join(", ")}{" "}
-                  {needCredentials.length > 1 ? "need" : "needs"} credentials: re-enter the API key
-                  ID and secret in Settings. Legacy single-key access is no longer supported, so{" "}
-                  {needCredentials.length > 1 ? "these are" : "this is"} skipped until then.
-                </span>
-              </div>
-              <Button variant="outline" size="sm" onClick={openSettings}>
-                Open Settings
-              </Button>
-            </CardContent>
-          </Card>
+          <Notice tone="warning" title={needCredentials.length > 1 ? "Some accounts need a new API key" : "An account needs a new API key"}>
+            <p>
+              {needCredentials.map((c) => c.name).join(", ")} {needCredentials.length > 1 ? "were" : "was"} set up
+              with an old single API key, which Trading 212 no longer accepts, so{" "}
+              {needCredentials.length > 1 ? "they aren't" : "it isn't"} synced. Enter the API key ID and secret under
+              Settings → Edit.
+            </p>
+            <Button variant="outline" size="sm" className="mt-2" onClick={openSettings}>
+              Open settings
+            </Button>
+          </Notice>
         )}
 
         <SyncActivity phases={PHASES} isSyncing={isSyncing} progress={progress} steps={steps} />
@@ -213,17 +206,13 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
           <Card>
             <CardContent className="py-10">
               <EmptyPlaceholder
-                icon={
-                  <div className="rounded-full bg-muted p-4">
-                    <Icons.TrendingUp size={28} weight="duotone" />
-                  </div>
-                }
+                icon={<Icons.TrendingUp size={28} weight="duotone" aria-hidden="true" />}
                 title="Connect a Trading 212 account"
                 description="Add your API key ID and secret in Settings to sync trades, dividends, deposits, withdrawals, fees and (optionally) card spending — or import a Cash ISA from its CSV export."
               >
                 <Button className="mt-4" onClick={openSettings}>
-                  <Icons.Plus size={16} className="me-1" weight="bold" />
-                  Open Settings
+                  <Icons.Plus size={16} className="me-1" weight="duotone" aria-hidden="true" />
+                  Open settings
                 </Button>
               </EmptyPlaceholder>
             </CardContent>
@@ -259,28 +248,23 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
 
         {listedCashIsa && (
           <CashIsaCard
+            ctx={ctx}
             name={listedCashIsa.name}
             lastImport={cashIsa?.lastImport ?? null}
-            onImport={() => ctx.api.navigation.navigate(addonRoute(ADDON_ID, SETTINGS_ADD_CASH_ISA))}
           />
         )}
 
         {results && results.perAccount.length > 1 && (
-          <div className="text-muted-foreground flex flex-wrap justify-center gap-3 text-sm">
-            <Badge variant="success" className="gap-1">
-              <Icons.CheckCircle size={11} weight="duotone" />
-              {results.totals.imported} imported
-            </Badge>
-            <Badge variant="secondary" className="gap-1">
-              <Icons.Copy size={11} weight="duotone" />
-              {results.totals.duplicates} duplicates
-            </Badge>
-            {results.totals.unresolved > 0 && (
-              <Badge variant="warning" className="gap-1">
-                <Icons.AlertTriangle size={11} weight="duotone" />
-                {results.totals.unresolved} unmatched
-              </Badge>
-            )}
+          <div role="status">
+            <StatTiles
+              stats={[
+                { label: "Imported, all accounts", value: results.totals.imported, icon: "CheckCircle", tone: "success" },
+                { label: "Already imported", value: results.totals.duplicates, icon: "Copy", tone: "muted" },
+                ...(results.totals.unresolved > 0
+                  ? [{ label: "Skipped: no matching symbol", value: results.totals.unresolved, icon: "AlertTriangle" as const, tone: "warning" as const }]
+                  : []),
+              ]}
+            />
           </div>
         )}
       </PageShell>

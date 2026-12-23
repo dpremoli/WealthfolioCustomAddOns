@@ -99,7 +99,7 @@ describe("useSync", () => {
     expect(result.current.error).toBeTruthy();
   });
 
-  it("does not show a stale step list as progress while a run started elsewhere is in flight", async () => {
+  it("shows a run started elsewhere, not the stale step list of an older sync", async () => {
     let release!: () => void;
     const t = setup({ gate: new Promise<void>((r) => (release = r)) });
     await saveLastSyncView(t.ctx, saved);
@@ -111,7 +111,9 @@ describe("useSync", () => {
       running = first.result.current.sync();
     });
     await waitFor(() => expect(second.result.current.isSyncing).toBe(true));
-    expect(second.result.current.steps).toEqual([]);
+    await waitFor(() => expect(second.result.current.progress?.message).toBeTruthy());
+    expect(second.result.current.steps.map((s) => s.message)).not.toContain(saved.steps[0].message);
+    expect(second.result.current.steps).toEqual(first.result.current.steps.map((s) => ({ ...s, ts: expect.any(String) })));
     release();
     await act(async () => {
       await running;
@@ -135,8 +137,9 @@ describe("useSync", () => {
     });
     await waitFor(() => expect(second.result.current.isSyncing).toBe(true));
     expect(first.result.current.isSyncing).toBe(true);
-    // The second one did not run it, so it has no progress of its own to show.
-    expect(second.result.current.steps).toEqual([]);
+    // The second one did not run it, but shows how far it is (not the older sync's steps).
+    await waitFor(() => expect(second.result.current.steps.length).toBeGreaterThan(0));
+    expect(second.result.current.steps.map((s) => s.message)).not.toContain(saved.steps[0].message);
 
     release();
     await act(async () => {

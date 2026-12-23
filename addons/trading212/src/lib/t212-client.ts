@@ -212,9 +212,10 @@ export class Trading212Client {
    * one, before POSTing a new request — respecting the 1/30 s POST and 1/min list limits.
    *
    * @param pollMs       Delay between status polls (default 65 s — the 1/min limit).
-   * @param firstPollMs  Delay before the first poll; exports usually finish in ~10-15 s.
+   * @param firstPollMs  Delay before the first poll. Exports usually finish in ~10-15 s, and a
+   *   poll that comes too early costs a whole `pollMs`, so it leaves some room.
    */
-  runExport(opts: ExportOptions = {}, pollMs = 65_000, firstPollMs = 12_000): Promise<string> {
+  runExport(opts: ExportOptions = {}, pollMs = 65_000, firstPollMs = 20_000): Promise<string> {
     return this.exportWindow(opts, pollMs, firstPollMs, new Set());
   }
 

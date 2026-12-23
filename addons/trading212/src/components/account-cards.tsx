@@ -1,8 +1,10 @@
 import type { AddonContext } from "@wealthfolio/addon-sdk";
-import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Icons } from "@wealthfolio/ui";
-import { StatTiles } from "@wf-addons/kit/ui";
+import { Badge, Button, Card, CardContent, CardDescription, CardHeader, Icons } from "@wealthfolio/ui";
+import { LastSynced, SectionTitle, StatTiles } from "@wf-addons/kit/ui";
 import type { SyncResult, T212Connection } from "../types";
-import { LastSync, useConnectionSyncState } from "./connection-card";
+import { useState } from "react";
+import { CashIsaImport } from "./cash-isa-import";
+import { useConnectionSyncState } from "./connection-card";
 
 /** The "<name> Card" account a connection's card spending is synced into. */
 export function CardAccountCard({
@@ -28,20 +30,20 @@ export function CardAccountCard({
     <Card>
       <CardHeader className="space-y-2 pb-3">
         <div className="flex flex-wrap items-center gap-2">
-          <CardTitle className="text-base">{name}</CardTitle>
+          <SectionTitle>{name}</SectionTitle>
           <Badge variant="outline" className="gap-1">
-            <Icons.CreditCard size={11} weight="duotone" />
+            <Icons.CreditCard size={12} weight="duotone" aria-hidden="true" />
             Card
           </Badge>
           <Badge variant="secondary" className="gap-1">
-            <Icons.Wallet size={11} weight="duotone" />
+            <Icons.Wallet size={12} weight="duotone" aria-hidden="true" />
             {accountType === "CREDIT_CARD" ? "Credit card" : "Cash"}
           </Badge>
         </div>
         <CardDescription className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-          <LastSync label="Last sync" iso={syncState?.cardLastSync ?? null} />
+          <LastSynced iso={syncState?.cardLastSync ?? null} />
           <span className="text-muted-foreground flex items-center gap-1">
-            <Icons.Link size={11} weight="duotone" /> Synced with {conn.name}
+            <Icons.Link size={12} weight="duotone" aria-hidden="true" /> Synced with {conn.name}
           </span>
         </CardDescription>
       </CardHeader>
@@ -50,12 +52,12 @@ export function CardAccountCard({
           <StatTiles
             stats={[
               { label: "Imported", value: card.imported, icon: "CheckCircle", tone: "success" },
-              { label: "Duplicates", value: card.duplicates, icon: "Copy", tone: "muted" },
+              { label: "Already imported", value: card.duplicates, icon: "Copy", tone: "muted" },
             ]}
           />
         ) : (
           <p className="text-muted-foreground flex items-start gap-1.5 text-sm">
-            <Icons.Clock size={14} className="mt-0.5 shrink-0" weight="duotone" />
+            <Icons.Clock size={14} className="mt-0.5 shrink-0" weight="duotone" aria-hidden="true" />
             Card spending syncs with {conn.name}.
           </p>
         )}
@@ -66,36 +68,42 @@ export function CardAccountCard({
 
 /** The Cash ISA, which has no API access and is kept up to date from its CSV exports. */
 export function CashIsaCard({
+  ctx,
   name,
   lastImport,
-  onImport,
 }: {
+  ctx: AddonContext;
   name: string;
   lastImport: string | null;
-  onImport: () => void;
 }) {
+  const [importing, setImporting] = useState(false);
   return (
     <Card>
       <CardHeader className="space-y-2 pb-3">
         <div className="flex flex-wrap items-center gap-2">
-          <CardTitle className="text-base">{name}</CardTitle>
+          <SectionTitle>{name}</SectionTitle>
           <CashIsaBadges size={11} />
           <div className="ms-auto">
-            <Button variant="outline" size="sm" onClick={onImport}>
-              <Icons.Import size={14} className="me-1" weight="bold" />
+            <Button variant="outline" size="sm" onClick={() => setImporting((v) => !v)} aria-expanded={importing}>
+              <Icons.Import size={14} className="me-1" weight="duotone" aria-hidden="true" />
               Import CSV
             </Button>
           </div>
         </div>
         <CardDescription className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-          <LastSync label="Last import" iso={lastImport} />
+          <LastSynced label="Last import" iso={lastImport} />
         </CardDescription>
       </CardHeader>
-      <CardContent>
+      <CardContent className="space-y-3">
         <p className="text-muted-foreground flex items-start gap-1.5 text-sm">
-          <Icons.Info size={14} className="mt-0.5 shrink-0" weight="duotone" />
-          Not covered by Trading 212's API — import new CSV exports to bring it up to date.
+          <Icons.Info size={14} className="mt-0.5 shrink-0" weight="duotone" aria-hidden="true" />
+          Trading 212's API doesn't cover the Cash ISA. Import new CSV exports to bring it up to date.
         </p>
+        {importing && (
+          <div className="rounded-md border bg-muted/20 p-3">
+            <CashIsaImport ctx={ctx} />
+          </div>
+        )}
       </CardContent>
     </Card>
   );
@@ -105,12 +113,12 @@ export function CashIsaCard({
 export function CashIsaBadges({ size }: { size: number }) {
   return (
     <>
-      <Badge variant="info" className="gap-1">
-        <Icons.PiggyBank size={size} weight="duotone" />
+      <Badge variant="info-subtle" className="gap-1">
+        <Icons.PiggyBank size={size} weight="duotone" aria-hidden="true" />
         Cash ISA
       </Badge>
       <Badge variant="outline" className="gap-1">
-        <Icons.FileText size={size} weight="duotone" />
+        <Icons.FileText size={size} weight="duotone" aria-hidden="true" />
         CSV import
       </Badge>
     </>

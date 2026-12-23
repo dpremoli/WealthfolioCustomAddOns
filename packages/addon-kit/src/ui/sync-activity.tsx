@@ -1,6 +1,6 @@
-import { Card, CardContent, Icons, Progress, ScrollArea, cn } from "@wealthfolio/ui";
+import { Button, Card, CardContent, Icons, Progress, ScrollArea, cn } from "@wealthfolio/ui";
 import type { IconName } from "@wealthfolio/ui";
-import { Fragment, useEffect, useRef } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type { SyncProgress, SyncStep } from "../sync-steps";
 
 export interface SyncPhase<P extends string = string> {
@@ -19,10 +19,34 @@ interface SyncActivityProps<P extends string> {
 
 /**
  * Live sync view: a phase stepper, a determinate/indeterminate progress bar, and an
- * auto-scrolling feed of every progress event the sync emitted.
+ * auto-scrolling feed of every progress event the sync emitted. A finished sync's steps fold away
+ * behind a button: the page's cards already say how it went.
  */
-export function SyncActivity<P extends string>({ phases, isSyncing, progress, steps }: SyncActivityProps<P>) {
+export function SyncActivity<P extends string>({
+  phases,
+  isSyncing,
+  progress,
+  steps,
+}: SyncActivityProps<P>) {
+  const [open, setOpen] = useState(false);
+  // Watching it live and then having it vanish would be odd: what ran on this page stays open.
+  useEffect(() => {
+    if (isSyncing) setOpen(true);
+  }, [isSyncing]);
   if (!isSyncing && steps.length === 0) return null;
+  if (!isSyncing && !open) {
+    return (
+      <Button
+        variant="ghost"
+        size="sm"
+        className="text-muted-foreground"
+        onClick={() => setOpen(true)}
+      >
+        <Icons.History size={16} className="me-1" weight="duotone" aria-hidden="true" />
+        Show the last sync's steps
+      </Button>
+    );
+  }
   const currentPhase = progress?.phase ?? steps[steps.length - 1]?.phase ?? phases[0]?.phase;
   const reachedIndex = phases.findIndex((p) => p.phase === currentPhase);
   const iconFor = (phase: P): IconName => phases.find((p) => p.phase === phase)?.icon ?? "Info";
@@ -49,7 +73,9 @@ export function SyncActivity<P extends string>({ phases, isSyncing, progress, st
                   <div
                     className={cn(
                       "flex h-8 w-8 items-center justify-center rounded-full border",
-                      reached ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground",
+                      reached
+                        ? "border-primary bg-primary/10 text-primary"
+                        : "border-border text-muted-foreground"
                     )}
                   >
                     {isCurrent ? (
@@ -61,7 +87,7 @@ export function SyncActivity<P extends string>({ phases, isSyncing, progress, st
                   <div
                     className={cn(
                       "whitespace-nowrap text-center text-xs font-medium",
-                      reached ? "text-foreground" : "text-muted-foreground",
+                      reached ? "text-foreground" : "text-muted-foreground"
                     )}
                   >
                     {p.label}
@@ -69,7 +95,10 @@ export function SyncActivity<P extends string>({ phases, isSyncing, progress, st
                 </div>
                 {i < phases.length - 1 && (
                   <div
-                    className={cn("mx-2 mt-4 h-px flex-1", i < reachedIndex ? "bg-primary/50" : "bg-border")}
+                    className={cn(
+                      "mx-2 mt-4 h-px flex-1",
+                      i < reachedIndex ? "bg-primary/50" : "bg-border"
+                    )}
                   />
                 )}
               </Fragment>
@@ -80,14 +109,20 @@ export function SyncActivity<P extends string>({ phases, isSyncing, progress, st
         {isSyncing && (
           <div className="space-y-2" role="status">
             <div className="flex items-start justify-between gap-3 text-sm">
-              <span className="min-w-0 break-words font-medium">{progress?.message ?? "Starting sync…"}</span>
+              <span className="min-w-0 break-words font-medium">
+                {progress?.message ?? "Starting sync…"}
+              </span>
               {progress?.total != null && (
                 <span className="text-muted-foreground shrink-0 tabular-nums">
                   {Math.min(progress.current ?? 0, progress.total)}/{progress.total}
                 </span>
               )}
             </div>
-            <Progress aria-label="Sync progress" value={percent ?? null} className={percent == null ? "animate-pulse" : ""} />
+            <Progress
+              aria-label="Sync progress"
+              value={percent ?? null}
+              className={percent == null ? "animate-pulse" : ""}
+            />
           </div>
         )}
 
@@ -114,11 +149,11 @@ function ActivityFeed<P extends string>({
   return (
     <div>
       <div className="text-muted-foreground mb-1.5 flex items-center gap-1.5 text-xs font-medium">
-        <Icons.History size={12} weight="duotone" />
+        <Icons.History size={12} weight="duotone" aria-hidden="true" />
         Activity
       </div>
       <ScrollArea className="bg-muted/30 h-36 rounded-md border">
-        <div className="space-y-1 p-2">
+        <div className="space-y-1 p-2" role="log" aria-label="Sync activity">
           {steps.map((s, i) => {
             const Icon = Icons[iconFor(s.phase)];
             const isLast = i === steps.length - 1;
@@ -126,7 +161,9 @@ function ActivityFeed<P extends string>({
             const done = s.status === "done" || (!isSyncing && isLast);
             return (
               <div key={i} className="flex items-start gap-2 text-xs">
-                <div className={cn("mt-0.5 shrink-0", done ? "text-success" : "text-muted-foreground")}>
+                <div
+                  className={cn("mt-0.5 shrink-0", done ? "text-success" : "text-muted-foreground")}
+                >
                   {showSpinner ? (
                     <Icons.Spinner size={12} className="animate-spin" />
                   ) : done ? (

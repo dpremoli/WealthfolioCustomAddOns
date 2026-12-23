@@ -1,24 +1,16 @@
 import {
-  Badge,
   Card,
   CardContent,
   CardDescription,
   CardHeader,
-  CardTitle,
   Icons,
-  ScrollArea,
   Separator,
   Tabs,
   TabsContent,
   TabsList,
   TabsTrigger,
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
 } from "@wealthfolio/ui";
-import { relativeTime } from "@wf-addons/kit";
-import { StatTiles, type Stat } from "@wf-addons/kit/ui";
+import { LastSynced, SectionTitle, StatTiles, StatusBadge, SyncLog, type Stat } from "@wf-addons/kit/ui";
 import type { SyncResult } from "../types";
 
 interface StatusCardProps {
@@ -35,20 +27,17 @@ export function StatusCard({ connected, lastSyncIso, result, isSyncing }: Status
     <Card>
       <CardHeader className="space-y-2 pb-3">
         <div className="flex flex-wrap items-center gap-2">
-          <CardTitle className="text-base">Status</CardTitle>
-          <Badge variant={connected ? "success" : "warning"} className="gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full bg-current" />
-            {connected ? "Connected" : "Not connected"}
-          </Badge>
+          <SectionTitle>Status</SectionTitle>
+          <StatusBadge state={connected ? "ok" : "off"}>{connected ? "Connected" : "Not connected"}</StatusBadge>
         </div>
         <CardDescription>
-          <LastSync iso={lastSyncIso} />
+          <LastSynced iso={lastSyncIso} className="text-xs" />
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
         {!result && !isSyncing && connected && (
           <p className="text-muted-foreground flex items-start gap-1.5 text-sm">
-            <Icons.Clock size={14} className="mt-0.5 shrink-0" weight="duotone" />
+            <Icons.Info size={16} weight="duotone" aria-hidden="true" className="mt-0.5 shrink-0" />
             Ready to sync. Monzo shares your full history only for 5 minutes after you connect, then
             just the last 90 days; use CSV import for anything older.
           </p>
@@ -57,26 +46,6 @@ export function StatusCard({ connected, lastSyncIso, result, isSyncing }: Status
         {result && <DetailTabs result={result} />}
       </CardContent>
     </Card>
-  );
-}
-
-function LastSync({ iso }: { iso: string | null }) {
-  if (!iso) {
-    return (
-      <span className="flex items-center gap-1">
-        <Icons.Clock size={12} weight="duotone" /> Last sync: Never
-      </span>
-    );
-  }
-  return (
-    <TooltipProvider>
-      <Tooltip>
-        <TooltipTrigger render={<span className="flex w-fit items-center gap-1 cursor-default" />}>
-            <Icons.Clock size={12} weight="duotone" /> Last sync: {relativeTime(iso)}
-          </TooltipTrigger>
-        <TooltipContent side="bottom">{new Date(iso).toLocaleString()}</TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
   );
 }
 
@@ -104,11 +73,7 @@ function DetailTabs({ result }: { result: SyncResult }) {
       </TabsContent>
       <TabsContent value="log" className="mt-3">
         {hasLog ? (
-          <ScrollArea className="h-40 rounded-md border bg-muted/30">
-            <pre className="whitespace-pre-wrap break-words p-3 font-mono text-2xs leading-relaxed text-muted-foreground">
-              {result.log!.join("\n")}
-            </pre>
-          </ScrollArea>
+          <SyncLog lines={result.log!} label="Log of the last sync" />
         ) : null}
       </TabsContent>
     </Tabs>
@@ -136,7 +101,7 @@ function CategoryList({ breakdown }: { breakdown: Record<string, number> }) {
             {i > 0 && <Separator />}
             <div className="flex items-center justify-between py-1.5 text-sm">
               <span className="flex items-center gap-2">
-                <Icon size={14} weight="duotone" className="text-muted-foreground" />
+                <Icon size={16} weight="duotone" aria-hidden="true" className="text-muted-foreground" />
                 {label}
               </span>
               <span className="tabular-nums font-medium">{count}</span>

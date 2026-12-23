@@ -904,6 +904,35 @@ describe("useSync — HOLDINGS mode", () => {
     expect(result.current.results!.perAccount[0].log.join("\n")).toMatch(/Card history refreshed \d+ min ago/);
   });
 
+  it("requests a card top-up export without listing the exports first", async () => {
+    // Trading 212 allows one list call a minute: spending it before the request would leave the
+    // wait for the export (which polls the same list) stuck for that minute.
+    const calls: string[] = [];
+    net(async (url: string, req: Req) => {
+      const u = String(url);
+      if (u.includes("/exports")) {
+        calls.push((req.method ?? "GET").toUpperCase());
+        return textResponse("Error", 500);
+      }
+      return routeHoldingsFetch(u);
+    });
+    const twoDaysAgo = new Date(Date.now() - 48 * 3600_000).toISOString();
+    const { ctx, storage } = makeCtx({
+      connections: [{ id: "c1", name: "Invest", accountId: "acc-1", trackingMode: "HOLDINGS" }],
+      existingAccounts: [{ id: "acc-1", trackingMode: "HOLDINGS" }],
+      syncStates: { c1: { lastSync: twoDaysAgo, importedRefs: [] } },
+    });
+    storage.set("t212_sync_c1", JSON.stringify({ lastSync: twoDaysAgo, cardLastSync: twoDaysAgo, importedRefs: [] }));
+    storage.set("t212_settings", JSON.stringify({ env: "demo", extractCard: true }));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { result } = renderHook(() => useSync(ctx as any));
+    await act(async () => {
+      await result.current.syncAll();
+    });
+    expect(calls[0]).toBe("POST");
+    expect(calls).not.toContain("GET");
+  });
+
   it("leaves card history open for a retry when an export fails", async () => {
     net(async (url: string) => {
       const u = String(url);

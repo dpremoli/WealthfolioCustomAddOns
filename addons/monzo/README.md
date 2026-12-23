@@ -143,7 +143,7 @@ permissions. The add-on asks for:
 
 As soon as the approval comes through, the Settings page creates the Wealthfolio cash
 accounts and runs a sync by itself (after every connection, including a reconnect), inside the
-5 minutes in which Monzo shares your full history. After that, use **Sync Now** on the
+5 minutes in which Monzo shares your full history. After that, use **Sync now** on the
 dashboard.
 
 The add-on checks the `state` value in the pasted URL against the one it generated, so a
@@ -151,7 +151,7 @@ link that did not come from your own Connect click is rejected.
 
 ## Syncing
 
-- **Automatic sync** (on by default; Settings -> Advanced to turn it off). Once you have synced
+- **Automatic sync** (on by default; Settings -> Sync to turn it off). Once you have synced
   at least once, the add-on syncs by itself in the background whenever the last sync is more
   than 6 hours old: shortly after Wealthfolio loads, every hour after that, and when Wealthfolio
   finishes refreshing its portfolio. It only runs **while Wealthfolio is open** (the add-on
@@ -161,9 +161,9 @@ link that did not come from your own Connect click is rejected.
   one-off 90-day re-check that 2.4.0 added (the sync you start yourself does these). Background
   runs never overlap a manual sync or CSV import. If one fails (for instance Monzo wants the
   connection approved in its app), it is not retried for 6 hours, and the reason is shown on the
-  dashboard and in Settings until a sync succeeds; **Sync Now** shows the full error. The
+  dashboard and in Settings until a sync succeeds; **Sync now** shows the full error. The
   dashboard shows the result of background syncs like any other.
-- **Sync Now** fetches transactions since the last sync, 100 per request, for each mapped
+- **Sync now** fetches transactions since the last sync, 100 per request, for each mapped
   account, filters them, and imports what is new.
 - Re-syncing is safe. Instead of relying on Wealthfolio's content-hash duplicate detection
   (which would silently drop two genuinely identical same-day transactions, such as two
@@ -177,13 +177,13 @@ link that did not come from your own Connect click is rejected.
 - A transaction that is still **pending** when you sync is not lost: the next sync starts
   from the oldest recent pending transaction, so it is picked up once it settles.
 - Only one sync or CSV import runs at a time, even across pages: while one is running, the
-  dashboard's **Sync Now** and the CSV page's **Import** are disabled, and the dashboard shows
+  dashboard's **Sync now** and the CSV page's **Import** are disabled, and the dashboard shows
   the result when it finishes.
 - The dashboard keeps the result and step list of the last successful sync, so it is still
   there after you leave the page or restart Wealthfolio. Disconnecting and **Reset sync
   history** clear it.
 - **Disconnect** revokes the tokens at Monzo (`/oauth2/logout`) as well as forgetting them.
-- **Reset sync history** (Settings -> Advanced) makes the next sync start from scratch.
+- **Reset sync history** (Settings -> Sync) makes the next sync start from scratch.
   Anything already imported is recognised and skipped.
 
 ### The 90-day limit and CSV backfill
@@ -222,6 +222,13 @@ the transactions imported. If you need it to match Monzo, add an opening-balance
 dated just before your first imported transaction. Remove or adjust that deposit if you later
 import the full history (by reconnecting, or from CSV), or the balance will be off by the
 opening amount.
+
+### Upgrading to 2.9.0 (following the automatic sync)
+
+- When the automatic sync runs, the Monzo page shows its steps and progress, not only a spinner.
+- Settings shows the connection first once you are connected. Category labels and the OAuth client
+  open on demand.
+- The steps of a finished sync fold away behind a button.
 
 ### Upgrading to 2.8.6 (pages on a phone)
 

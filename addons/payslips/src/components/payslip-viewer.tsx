@@ -105,7 +105,7 @@ export function PayslipViewer({ ctx, payDate, onClose }: { ctx: AddonContext; pa
                 </Button>
               )}
               <Button size="sm" variant="outline" disabled={download.isPending} onClick={() => download.mutate()}>
-                <Icons.Download size={14} className="mr-1" />
+                <Icons.Download size={14} className="me-1" />
                 Download
               </Button>
             </div>

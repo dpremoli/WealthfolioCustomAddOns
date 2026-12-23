@@ -12,6 +12,7 @@ import {
   Icons,
   Input,
   Label,
+  Switch,
 } from "@wealthfolio/ui";
 import { addonRoute, jsonStore, maskKey, relativeTime, type AddonPageProps } from "@wf-addons/kit";
 import { PageShell } from "@wf-addons/kit/ui";
@@ -352,7 +353,7 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
           size="lg"
           onClick={() => ctx.api.navigation.navigate(addonRoute(ADDON_ID))}
         >
-          <Icons.ArrowLeft size={16} className="mr-1" weight="bold" />
+          <Icons.ArrowLeft size={16} className="me-1" weight="bold" />
           Dashboard
         </Button>
       }
@@ -361,7 +362,7 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
         <AlertFeedback variant="success" title="Welcome">
           <div className="space-y-2 text-sm">
             <p>Three steps to start syncing Monzo:</p>
-            <ol className="ml-4 list-decimal space-y-1">
+            <ol className="ms-4 list-decimal space-y-1">
               <li>
                 Create a <strong>Confidential</strong> OAuth client at developers.monzo.com and
                 save its client ID, secret and redirect URL below.
@@ -455,11 +456,11 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
           </div>
           <div className="flex items-center gap-3">
             <Button onClick={saveCredentials} disabled={isSaving || !canSave}>
-              <Icons.Save size={16} className="mr-1" weight="bold" />
+              <Icons.Save size={16} className="me-1" weight="bold" />
               {isSaving ? "Saving…" : "Save"}
             </Button>
             {saved && (
-              <span className="flex items-center gap-1 text-sm text-green-600 dark:text-green-500">
+              <span className="flex items-center gap-1 text-sm text-success">
                 <Icons.CheckCircle size={14} weight="duotone" /> Saved.
               </span>
             )}
@@ -488,7 +489,7 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant="success" className="gap-1.5">
-                    <span className="h-1.5 w-1.5 rounded-full bg-green-500" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-current" />
                     Connected
                   </Badge>
                   {monzoAccounts.length > 0 && (
@@ -506,7 +507,7 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
                   handleConfirm={handleDisconnect}
                   button={
                     <Button variant="outline" size="sm">
-                      <Icons.Unlink size={14} className="mr-1" weight="bold" />
+                      <Icons.Unlink size={14} className="me-1" weight="bold" />
                       Disconnect
                     </Button>
                   }
@@ -577,19 +578,19 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
           {!authUrl ? (
             <div className="space-y-2">
               <Button onClick={startConnect} disabled={isStarting || !hasCredentials}>
-                <Icons.Link size={14} className="mr-1" weight="bold" />
+                <Icons.Link size={14} className="me-1" weight="bold" />
                 {isStarting ? "Preparing…" : connected ? "Reconnect Monzo" : "Connect Monzo"}
               </Button>
               {!hasCredentials && (
                 <p className="text-muted-foreground flex items-center gap-1.5 text-sm">
-                  <Icons.Info size={14} weight="duotone" />
+                  <Icons.Info size={14} className="shrink-0" weight="duotone" />
                   Save your client ID, client secret and redirect URL above first.
                 </p>
               )}
             </div>
           ) : (
             <div className="space-y-4">
-              <ol className="ml-4 list-decimal space-y-1 text-sm">
+              <ol className="ms-4 list-decimal space-y-1 text-sm">
                 <li>Copy the link below and open it in any browser.</li>
                 <li>Enter your email, then approve the login from the email Monzo sends you.</li>
                 <li>
@@ -610,7 +611,7 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
                     className="flex-1 font-mono text-xs"
                   />
                   <Button variant="outline" onClick={copyUrl}>
-                    <Icons.Copy size={14} className="mr-1" weight="bold" />
+                    <Icons.Copy size={14} className="me-1" weight="bold" />
                     Copy
                   </Button>
                 </div>
@@ -634,7 +635,7 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
                 <Button onClick={finishConnect} disabled={isCompleting || !pasted.trim()}>
                   {isCompleting ? (
                     <>
-                      <Icons.Spinner size={14} className="mr-1 animate-spin" />
+                      <Icons.Spinner size={14} className="me-1 animate-spin" />
                       Connecting…
                     </>
                   ) : (
@@ -674,6 +675,7 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
                   {cat}
                 </span>
                 <Input
+                  aria-label={`Label for ${cat}`}
                   className="h-7 text-sm"
                   value={categoryOverrides[cat] ?? ""}
                   onChange={(e) => handleCategoryChange(cat, e.target.value)}
@@ -684,11 +686,11 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
           </div>
           <div className="flex items-center gap-3">
             <Button size="sm" onClick={saveCategoryLabels} disabled={isSavingCategories}>
-              <Icons.Save size={14} className="mr-1" weight="bold" />
+              <Icons.Save size={14} className="me-1" weight="bold" />
               {isSavingCategories ? "Saving…" : "Save labels"}
             </Button>
             {categoriesSaved && (
-              <span className="flex items-center gap-1 text-sm text-green-600 dark:text-green-500">
+              <span className="flex items-center gap-1 text-sm text-success">
                 <Icons.CheckCircle size={14} weight="duotone" /> Saved.
               </span>
             )}
@@ -709,14 +711,7 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
           <CardDescription>Sync management and troubleshooting.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
-          <label className="flex items-start gap-2 text-sm cursor-pointer">
-            <input
-              type="checkbox"
-              className="mt-1"
-              checked={autoSyncOn === true}
-              disabled={autoSyncOn === undefined}
-              onChange={(e) => void setAutoSync(e.target.checked)}
-            />
+          <label className="flex items-start justify-between gap-4 text-sm cursor-pointer">
             <span>
               <span className="font-medium">Automatic sync</span>
               <span className="text-muted-foreground block text-xs">
@@ -734,6 +729,13 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
                 <span className="text-destructive block text-xs">{autoSyncSaveError}</span>
               )}
             </span>
+            <Switch
+              checked={autoSyncOn === true}
+              disabled={autoSyncOn === undefined}
+              onCheckedChange={(on) => void setAutoSync(on)}
+              aria-label="Automatic sync"
+              className="mt-0.5 shrink-0"
+            />
           </label>
           <div className="flex items-center justify-between gap-3">
             <div>
@@ -750,7 +752,7 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
               handleConfirm={onResetSyncHistory}
               button={
                 <Button variant="outline" size="sm">
-                  <Icons.RefreshCw size={14} className="mr-1" weight="bold" />
+                  <Icons.RefreshCw size={14} className="me-1" weight="bold" />
                   Reset
                 </Button>
               }

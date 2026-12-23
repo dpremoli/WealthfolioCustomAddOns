@@ -176,7 +176,7 @@ function ConnectionRow({
         </div>
         <div className="flex shrink-0 gap-2">
           <Button variant="outline" size="sm" onClick={() => setEditingCreds((v) => !v)}>
-            <Icons.Lock size={14} className="mr-1" weight="bold" />
+            <Icons.Lock size={14} className="me-1" weight="bold" />
             {conn.needsCredentials ? "Add credentials" : "Update key"}
           </Button>
           <ActionConfirm
@@ -194,7 +194,7 @@ function ConnectionRow({
             handleConfirm={reset}
             button={
               <Button variant="outline" size="sm">
-                <Icons.RefreshCw size={14} className="mr-1" weight="bold" />
+                <Icons.RefreshCw size={14} className="me-1" weight="bold" />
                 Reset
               </Button>
             }
@@ -213,7 +213,7 @@ function ConnectionRow({
             handleConfirm={remove}
             button={
               <Button variant="outline" size="sm">
-                <Icons.Trash size={14} className="mr-1" weight="bold" />
+                <Icons.Trash size={14} className="me-1" weight="bold" />
                 Remove
               </Button>
             }
@@ -230,8 +230,9 @@ function ConnectionRow({
         <div className="space-y-3 rounded-md border bg-muted/20 p-3">
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <Label>API key ID</Label>
+              <Label htmlFor={`t212-key-id-${conn.id}`}>API key ID</Label>
               <Input
+                id={`t212-key-id-${conn.id}`}
                 type="password"
                 autoComplete="off"
                 value={newKeyId}
@@ -240,8 +241,9 @@ function ConnectionRow({
               />
             </div>
             <div className="space-y-1.5">
-              <Label>API secret</Label>
+              <Label htmlFor={`t212-secret-${conn.id}`}>API secret</Label>
               <Input
+                id={`t212-secret-${conn.id}`}
                 type="password"
                 autoComplete="off"
                 value={newSecret}
@@ -254,7 +256,7 @@ function ConnectionRow({
             <Button size="sm" onClick={updateCredentials} disabled={credsBusy || !newKeyId.trim() || !newSecret.trim()}>
               {credsBusy ? (
                 <>
-                  <Icons.Spinner size={14} className="mr-1 animate-spin" />
+                  <Icons.Spinner size={14} className="me-1 animate-spin" />
                   Verifying…
                 </>
               ) : (
@@ -325,7 +327,7 @@ function CashIsaRow({
         </div>
         <div className="flex shrink-0 gap-2">
           <Button variant="outline" size="sm" onClick={() => setImporting((v) => !v)}>
-            <Icons.Import size={14} className="mr-1" weight="bold" />
+            <Icons.Import size={14} className="me-1" weight="bold" />
             Import CSV
           </Button>
           <ActionConfirm
@@ -343,7 +345,7 @@ function CashIsaRow({
             handleConfirm={remove}
             button={
               <Button variant="outline" size="sm">
-                <Icons.Trash size={14} className="mr-1" weight="bold" />
+                <Icons.Trash size={14} className="me-1" weight="bold" />
                 Remove
               </Button>
             }
@@ -510,17 +512,17 @@ export default function SettingsPage({ ctx, location }: AddonPageProps) {
       description="Connect one or more Trading 212 accounts (Invest / ISA) via the public API."
       actions={
         <Button variant="outline" size="lg" onClick={openDashboard}>
-          <Icons.ArrowLeft size={16} className="mr-1" weight="bold" />
+          <Icons.ArrowLeft size={16} className="me-1" weight="bold" />
           Dashboard
         </Button>
       }
     >
       {/* Onboarding banner for true first-time users */}
       {isFirstRun && (
-        <AlertFeedback variant="success" title="Welcome 👋">
+        <AlertFeedback variant="success" title="Welcome">
           <div className="space-y-2 text-sm">
             <p>To connect Trading 212 you'll need two things:</p>
-            <ol className="ml-4 list-decimal space-y-1">
+            <ol className="ms-4 list-decimal space-y-1">
               <li>A Trading 212 API key ID and secret (with the read scopes listed below).</li>
               <li>Pick a sync mode — <strong>Holdings</strong> for an instant positions snapshot, or <strong>Transactions</strong> for full history.</li>
             </ol>
@@ -582,8 +584,8 @@ export default function SettingsPage({ ctx, location }: AddonPageProps) {
               variant="outline"
               className="w-fit"
             >
-              <ToggleGroupItem value="live">Live</ToggleGroupItem>
-              <ToggleGroupItem value="demo">Demo / Practice</ToggleGroupItem>
+              <ToggleGroupItem value="live" style={selectedStyle(env === "live")}>Live</ToggleGroupItem>
+              <ToggleGroupItem value="demo" style={selectedStyle(env === "demo")}>Demo / Practice</ToggleGroupItem>
             </ToggleGroup>
           </div>
 
@@ -604,7 +606,7 @@ export default function SettingsPage({ ctx, location }: AddonPageProps) {
             onChange={setExtractCard}
           />
           {extractCard && (
-            <div className="ml-10 space-y-1.5">
+            <div className="ps-10 space-y-1.5">
               <Label>Card account type</Label>
               <ToggleGroup
                   value={[cardAccountType]}
@@ -612,8 +614,8 @@ export default function SettingsPage({ ctx, location }: AddonPageProps) {
                 variant="outline"
                 className="w-fit"
               >
-                <ToggleGroupItem value="CASH">Cash</ToggleGroupItem>
-                <ToggleGroupItem value="CREDIT_CARD">Credit Card</ToggleGroupItem>
+                <ToggleGroupItem value="CASH" style={selectedStyle(cardAccountType === "CASH")}>Cash</ToggleGroupItem>
+                <ToggleGroupItem value="CREDIT_CARD" style={selectedStyle(cardAccountType === "CREDIT_CARD")}>Credit Card</ToggleGroupItem>
               </ToggleGroup>
               <p className="text-xs text-muted-foreground">
                 {cardAccountType === "CREDIT_CARD"
@@ -635,11 +637,11 @@ export default function SettingsPage({ ctx, location }: AddonPageProps) {
 
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <Button onClick={saveSettings}>
-              <Icons.Save size={16} className="mr-1" weight="bold" />
+              <Icons.Save size={16} className="me-1" weight="bold" />
               Save settings
             </Button>
             {settingsSaved && (
-              <span className="text-green-600 dark:text-green-500 flex items-center gap-1 text-sm">
+              <span className="text-success flex items-center gap-1 text-sm">
                 <Icons.CheckCircle size={14} weight="duotone" /> {settingsSaved}
               </span>
             )}
@@ -709,16 +711,17 @@ export default function SettingsPage({ ctx, location }: AddonPageProps) {
               variant="outline"
               className="w-fit"
             >
-              <ToggleGroupItem value="invest">Invest</ToggleGroupItem>
-              <ToggleGroupItem value="isa">Stocks ISA</ToggleGroupItem>
-              <ToggleGroupItem value="cash-isa">Cash ISA</ToggleGroupItem>
+              <ToggleGroupItem value="invest" style={selectedStyle(accountType === "invest")}>Invest</ToggleGroupItem>
+              <ToggleGroupItem value="isa" style={selectedStyle(accountType === "isa")}>Stocks ISA</ToggleGroupItem>
+              <ToggleGroupItem value="cash-isa" style={selectedStyle(accountType === "cash-isa")}>Cash ISA</ToggleGroupItem>
             </ToggleGroup>
           </div>
           {/* Once the Cash ISA has an account, imports go there and its name is set. */}
           {(accountType !== "cash-isa" || (cashIsa && !cashIsa.account)) && (
             <div className="space-y-1.5">
-              <Label>Account name</Label>
+              <Label htmlFor="t212-account-name">Account name</Label>
               <Input
+                id="t212-account-name"
                 value={name}
                 onChange={(e) => {
                   setNameTouched(true);
@@ -746,8 +749,8 @@ export default function SettingsPage({ ctx, location }: AddonPageProps) {
                 variant="outline"
                 className="w-fit"
               >
-                <ToggleGroupItem value="HOLDINGS">Holdings</ToggleGroupItem>
-                <ToggleGroupItem value="TRANSACTIONS">Transactions</ToggleGroupItem>
+                <ToggleGroupItem value="HOLDINGS" style={selectedStyle(trackingMode === "HOLDINGS")}>Holdings</ToggleGroupItem>
+                <ToggleGroupItem value="TRANSACTIONS" style={selectedStyle(trackingMode === "TRANSACTIONS")}>Transactions</ToggleGroupItem>
               </ToggleGroup>
               <p className="text-xs text-muted-foreground">
                 {trackingMode === "HOLDINGS"
@@ -758,8 +761,9 @@ export default function SettingsPage({ ctx, location }: AddonPageProps) {
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <Label>API key ID</Label>
+                <Label htmlFor="t212-key-id">API key ID</Label>
                 <Input
+                  id="t212-key-id"
                   type="password"
                   autoComplete="off"
                   value={keyId}
@@ -768,8 +772,9 @@ export default function SettingsPage({ ctx, location }: AddonPageProps) {
                 />
               </div>
               <div className="space-y-1.5">
-                <Label>API secret</Label>
+                <Label htmlFor="t212-secret">API secret</Label>
                 <Input
+                  id="t212-secret"
                   type="password"
                   autoComplete="off"
                   value={apiSecret}
@@ -782,12 +787,12 @@ export default function SettingsPage({ ctx, location }: AddonPageProps) {
               <Button onClick={connectAndCreate} disabled={isConnecting}>
                 {isConnecting ? (
                   <>
-                    <Icons.Spinner size={14} className="mr-1 animate-spin" />
+                    <Icons.Spinner size={14} className="me-1 animate-spin" />
                     Connecting…
                   </>
                 ) : (
                   <>
-                    <Icons.Plus size={14} className="mr-1" weight="bold" />
+                    <Icons.Plus size={14} className="me-1" weight="bold" />
                     Add account
                   </>
                 )}
@@ -801,6 +806,11 @@ export default function SettingsPage({ ctx, location }: AddonPageProps) {
       </Card>
     </PageShell>
   );
+}
+
+/** The host dims a selected toggle's text, which reads as disabled; keep it full strength. */
+function selectedStyle(selected: boolean) {
+  return selected ? { color: "var(--foreground)", fontWeight: 600 } : undefined;
 }
 
 function SwitchRow({
@@ -828,7 +838,7 @@ function SwitchRow({
           <p className="text-muted-foreground mt-0.5 text-xs">{description}</p>
         </div>
       </div>
-      <Switch checked={checked} onCheckedChange={onChange} className="mt-0.5 shrink-0" />
+      <Switch checked={checked} onCheckedChange={onChange} aria-label={title} className="mt-0.5 shrink-0" />
     </div>
   );
 }
@@ -836,7 +846,7 @@ function SwitchRow({
 function Step({ n, children }: { n: number; children: React.ReactNode }) {
   return (
     <div className="flex items-start gap-2.5">
-      <span className="bg-muted text-foreground flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium tabular-nums">
+      <span className="bg-muted text-foreground flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-2xs font-medium tabular-nums">
         {n}
       </span>
       <span>{children}</span>

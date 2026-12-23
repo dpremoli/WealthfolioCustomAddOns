@@ -58,16 +58,16 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
       description="Sync your Monzo transactions into Wealthfolio."
       actions={
         <>
-          <Button variant="outline" size="lg" onClick={openImport}>
-            <Icons.Import size={16} className="mr-1" weight="duotone" />
+          <Button className="flex-1 sm:flex-none" variant="outline" size="lg" onClick={openImport}>
+            <Icons.Import size={16} className="me-1" weight="duotone" />
             Import CSV
           </Button>
-          <Button variant="outline" size="lg" onClick={openSettings}>
-            <Icons.Settings size={16} className="mr-1" weight="duotone" />
+          <Button className="flex-1 sm:flex-none" variant="outline" size="lg" onClick={openSettings}>
+            <Icons.Settings size={16} className="me-1" weight="duotone" />
             Settings
           </Button>
-          <Button onClick={sync} disabled={!canSync} size="lg">
-            <Icons.Refresh size={16} className={`mr-1 ${isSyncing ? "animate-spin" : ""}`} weight="bold" />
+          <Button className="flex-1 sm:flex-none" onClick={sync} disabled={!canSync} size="lg">
+            <Icons.Refresh size={16} className={`me-1 ${isSyncing ? "animate-spin" : ""}`} weight="bold" />
             {isSyncing ? "Syncing…" : "Sync Now"}
           </Button>
         </>
@@ -75,9 +75,9 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
     >
       {error && (
         <Card className="border-destructive">
-          <CardContent className="space-y-2 pt-6 text-sm text-destructive">
+          <CardContent className="space-y-2 pt-6 text-sm" role="alert">
             <div className="flex items-start gap-2">
-              <Icons.AlertTriangle size={18} className="shrink-0" weight="duotone" />
+              <Icons.AlertTriangle size={18} className="shrink-0 text-destructive" weight="duotone" />
               <span>{error}</span>
             </div>
             {needsSettings && (
@@ -115,13 +115,13 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
               title="Connect your Monzo account"
               description="Add your Monzo OAuth client in Settings and link your account to sync transactions into Wealthfolio. Cash accounts are created automatically. You can also import a Monzo CSV export."
             >
-              <div className="mt-4 flex gap-2">
+              <div className="mt-4 flex flex-wrap justify-center gap-2">
                 <Button onClick={openSettings}>
-                  <Icons.Link size={16} className="mr-1" weight="bold" />
+                  <Icons.Link size={16} className="me-1" weight="bold" />
                   Open Settings
                 </Button>
                 <Button variant="outline" onClick={openImport}>
-                  <Icons.Import size={16} className="mr-1" weight="bold" />
+                  <Icons.Import size={16} className="me-1" weight="bold" />
                   Import CSV
                 </Button>
               </div>

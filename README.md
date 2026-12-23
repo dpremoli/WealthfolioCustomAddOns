@@ -23,6 +23,7 @@ market-data provider, plus fund sector/region look-through).
 addons/<name>/          one Wealthfolio add-on each (manifest.json at its root)
 packages/addon-kit/     @wf-addons/kit — shared code, bundled into every add-on
 tooling/                shared Vite/Vitest config and the packaging script
+DESIGN.md, PRODUCT.md   design rules shared by all the add-ons, and what they are for
 ```
 
 `@wf-addons/kit` holds what the add-ons used to copy between repos:

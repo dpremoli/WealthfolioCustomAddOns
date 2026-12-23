@@ -114,7 +114,7 @@ export function CashIsaImport({ ctx, newAccountName = DEFAULT_CASH_ISA_NAME }: C
         <Label>CSV exports</Label>
         <div className="flex flex-wrap items-center gap-3">
           <Button variant="outline" onClick={() => fileRef.current?.click()} disabled={isImporting}>
-            <Icons.Import size={14} className="mr-1" weight="bold" />
+            <Icons.Import size={14} className="me-1" weight="bold" />
             {files.length > 0 ? "Add more files" : "Choose CSV files"}
           </Button>
           {files.length === 0 && (
@@ -219,12 +219,12 @@ export function CashIsaImport({ ctx, newAccountName = DEFAULT_CASH_ISA_NAME }: C
         <Button onClick={doImport} disabled={isImporting || !cashIsa}>
           {isImporting ? (
             <>
-              <Icons.Spinner size={14} className="mr-1 animate-spin" />
+              <Icons.Spinner size={14} className="me-1 animate-spin" />
               Importing…
             </>
           ) : (
             <>
-              <Icons.Import size={14} className="mr-1" weight="bold" />
+              <Icons.Import size={14} className="me-1" weight="bold" />
               Import {parsed.activities.length} rows
             </>
           )}
@@ -243,7 +243,7 @@ export function CashIsaImport({ ctx, newAccountName = DEFAULT_CASH_ISA_NAME }: C
           {result.error && (
             <>
               <span className="block">{result.error}</span>
-              <ul className="list-disc pl-5 text-xs">
+              <ul className="list-disc ps-5 text-xs">
                 {describeRefused(result.refused, 20).map((line) => (
                   <li key={line}>{line.trim()}</li>
                 ))}

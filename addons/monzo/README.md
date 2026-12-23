@@ -223,6 +223,11 @@ dated just before your first imported transaction. Remove or adjust that deposit
 import the full history (by reconnecting, or from CSV), or the balance will be off by the
 opening amount.
 
+### Upgrading to 2.8.6 (pages on a phone)
+
+The pages now fit a phone, and icons, list numbers and status colours show as intended on Wealthfolio
+3.13 in every theme. Nothing about syncing changes.
+
 ### Upgrading to 2.8.5 (faster category updates)
 
 "Updating spending categories" took longer with every rule (17 seconds for 42 rules), because saving

@@ -48,6 +48,7 @@ import {
   verifyCredentials,
 } from "../hooks/use-config";
 import { ConnectionHealth } from "../components/connection-status";
+import { CashIsaBankRef } from "../components/cash-isa-bank-ref";
 import { CashIsaImport } from "../components/cash-isa-import";
 import { CashIsaBadges } from "../components/account-cards";
 import { CASH_ISA_QUERY_KEY, useCashIsa } from "../hooks/use-cash-isa";
@@ -307,6 +308,7 @@ function CashIsaRow({
           <CashIsaImport ctx={ctx} />
         </div>
       )}
+      <CashIsaBankRef ctx={ctx} />
     </div>
   );
 }

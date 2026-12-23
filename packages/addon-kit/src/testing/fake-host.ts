@@ -28,7 +28,9 @@
  * - Holdings apply `SPLIT` rows (ratio in `amount`) to the lots held before the split day, and
  *   `saveMany` deletes activities (`deleteIds`) and patches them (`updates`, type and comment included).
  * - `linkTransfer` links two stored activities as a transfer pair; `getTransferPair` answers it for
- *   either leg (null when unlinked). Deleting an activity (`saveMany` `deleteIds`) drops its link.
+ *   either leg (null when unlinked), and `unlinkTransfer` undoes it. **Deleting one leg of a linked
+ *   pair (`saveMany` `deleteIds`) deletes the other leg too**, and changing a linked leg's type is
+ *   refused, storing nothing of the call: unlink first (`activities/repository.rs`).
  */
 import type { AddonContext, ActivityImport } from "@wealthfolio/addon-sdk";
 import { minorUnit } from "../money";
@@ -164,8 +166,24 @@ export class FakeWealthfolio {
             this.links.push([outId, inId]);
             return [o, i];
           },
+          unlinkTransfer: async (aId: string, bId: string) => {
+            const at = this.links.findIndex((l) => l.includes(aId) && l.includes(bId));
+            if (at < 0) throw new Error("Not a linked transfer pair");
+            const pair = this.links.splice(at, 1)[0]!;
+            return pair.map((x) => this.rows().find((r) => r.id === x));
+          },
           saveMany: async (req: { deleteIds?: string[]; updates?: Record<string, unknown>[] }) => {
             const gone = new Set(req.deleteIds ?? []);
+            // Deleting one leg of a linked pair takes the other with it.
+            for (const l of this.links) if (l.some((x) => gone.has(x))) l.forEach((x) => gone.add(x));
+            // The call is one transaction: a linked leg whose type changes fails all of it.
+            for (const u of req.updates ?? []) {
+              const row = this.rows().find((r) => r.id === u.id);
+              const linked = this.links.some((l) => l.includes(String(u.id)));
+              if (row && linked && !gone.has(row.id) && typeof u.activityType === "string" && u.activityType !== row.activityType) {
+                throw new Error("Unlink the transfer pair before changing its activity type");
+              }
+            }
             for (const [id, list] of this.stored) this.stored.set(id, list.filter((r) => !gone.has(r.id)));
             // A link cannot outlive either of its rows.
             for (let i = this.links.length - 1; i >= 0; i--) if (this.links[i]!.some((x) => gone.has(x))) this.links.splice(i, 1);

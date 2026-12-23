@@ -44,7 +44,7 @@
     },
     {
       "category": "activities",
-      "functions": ["getAll", "import", "saveMany", "getTransferPair", "linkTransfer"],
+      "functions": ["getAll", "import", "saveMany", "getTransferPair", "linkTransfer", "unlinkTransfer"],
       "purpose": "Find the salary deposit matching each payslip's net pay, tag it on request, and (only if you opt in) record payroll in its own account and link the net-pay transfer to your bank deposit"
     },
     {

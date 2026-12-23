@@ -1,5 +1,5 @@
 import type { AddonContext } from "@wealthfolio/addon-sdk";
-import { jsonStore, migrateSecretsToStorage, type ExistingActivityLike } from "@wf-addons/kit";
+import { jsonStore, migrateSecretsToStorage, releaseTransfers, type ExistingActivityLike } from "@wf-addons/kit";
 import { orphanFundingLegs } from "../lib/card-funding";
 import {
   KEYS,
@@ -268,6 +268,14 @@ export async function clearAccountData(
   } else {
     const activities = await ctx.api.activities.getAll(accountId);
     const ids = activities.map((a) => a.id).filter((id): id is string => Boolean(id));
+    // Deleting half of a linked transfer deletes the other half, so the bank's (or the Cash ISA's)
+    // half is unlinked first. Card funding goes whole: half of it would unbalance the card account.
+    const cards = new Set(
+      (await ctx.api.accounts.getAll())
+        .filter((a) => a.provider === PROVIDER && a.providerAccountId?.endsWith("-card"))
+        .map((a) => a.id),
+    );
+    await releaseTransfers(ctx, activities, (other) => cards.has(other.accountId));
     // Chunk deletes so a large history stays under the backend's batch limit.
     for (let i = 0; i < ids.length; i += CLEAR_CHUNK_SIZE) {
       const res = await ctx.api.activities.saveMany({ deleteIds: ids.slice(i, i + CLEAR_CHUNK_SIZE) });

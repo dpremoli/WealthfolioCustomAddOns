@@ -76,6 +76,18 @@ export function isMoveMatch(a: MoveRow, b: MoveRow, windowMs = MOVE_MATCH_WINDOW
   return Math.abs(time(a) - time(b)) <= windowMs;
 }
 
+/** The `saveMany` update that gives `r` another activity type and keeps the rest of it. */
+export const moveUpdate = (r: MoveRow, activityType: string): ActivityUpdate => ({
+  id: r.id,
+  accountId: r.accountId ?? "",
+  activityType,
+  subtype: r.subtype ?? null,
+  activityDate: r.date ?? new Date(0),
+  amount: r.amount ?? null,
+  currency: r.currency ?? undefined,
+  comment: r.comment ?? null,
+});
+
 export interface MoveMatches<R> {
   pairs: { out: R; in: R }[];
   /** Legs left alone because the match was not unique. */
@@ -212,16 +224,6 @@ export async function convertAndLinkMoves(
       ctx.api.logger.warn(`Move ${leg.id}: several matching moves in the other account, left unlinked.`);
     }
 
-    const update = (r: MoveRow, activityType: string): ActivityUpdate => ({
-      id: r.id,
-      accountId: r.accountId ?? "",
-      activityType,
-      subtype: r.subtype ?? null,
-      activityDate: r.date ?? new Date(0),
-      amount: r.amount ?? null,
-      currency: r.currency ?? undefined,
-      comment: r.comment ?? null,
-    });
     for (const { out: o, in: i } of pairs) {
       // Someone else (the other add-on, or the user) may have linked them since we looked.
       if ((await linkedNow(o.id)) || (await linkedNow(i.id))) continue;
@@ -230,7 +232,7 @@ export async function convertAndLinkMoves(
       if (i.activityType !== "TRANSFER_IN") changes.push({ row: i, to: "TRANSFER_IN" });
       try {
         if (changes.length > 0) {
-          const res = await activities.saveMany({ updates: changes.map((c) => update(c.row, c.to)) });
+          const res = await activities.saveMany({ updates: changes.map((c) => moveUpdate(c.row, c.to)) });
           if (res.errors?.length) throw new Error(res.errors.map((e) => e.message).join("; "));
         }
         await activities.linkTransfer(o.id, i.id);
@@ -245,7 +247,7 @@ export async function convertAndLinkMoves(
           continue;
         }
         const back = await activities
-          .saveMany({ updates: changes.map((c) => update(c.row, c.row.activityType)) })
+          .saveMany({ updates: changes.map((c) => moveUpdate(c.row, c.row.activityType)) })
           .catch((e: unknown) => ({ errors: [{ message: (e as Error).message }] }));
         if (back.errors?.length) {
           out.failed.push(
@@ -259,6 +261,46 @@ export async function convertAndLinkMoves(
     out.failed.push((err as Error).message);
   }
   return out;
+}
+
+/**
+ * Call this before deleting `rows`: Wealthfolio deletes BOTH halves of a linked transfer when one is
+ * deleted, so a bank row linked with one of them would go too. Unlinks each pair whose other half
+ * is not itself in `rows`, and puts that half back to a plain `DEPOSIT` / `WITHDRAWAL`. A pair
+ * whose other half `deleteToo` accepts is left linked, to be deleted whole.
+ *
+ * Throws when a pair cannot be released (it is linked again first, where possible): delete nothing then.
+ * Needs the `getTransferPair`, `unlinkTransfer`, `linkTransfer`, `getAll` and `saveMany` permissions.
+ */
+export async function releaseTransfers(
+  ctx: AddonContext,
+  rows: { id?: string; activityType: string }[],
+  deleteToo: (other: { id: string; accountId: string }) => boolean = () => false,
+): Promise<number> {
+  const activities = ctx.api.activities;
+  const going = new Set(rows.map((r) => r.id));
+  let released = 0;
+  for (const r of rows) {
+    if (!r.id || !r.activityType?.startsWith("TRANSFER_")) continue;
+    const pair = await activities.getTransferPair(r.id);
+    if (!pair) continue;
+    const other = pair.transferOut.id === r.id ? pair.transferIn : pair.transferOut;
+    if (going.has(other.id) || deleteToo(other)) continue;
+    const row = ((await activities.getAll(other.accountId)) as unknown as MoveRow[]).find((x) => x.id === other.id);
+    if (!row) throw new Error(`the other half of transfer ${r.id} could not be read`);
+    await activities.unlinkTransfer(pair.transferOut.id, pair.transferIn.id);
+    try {
+      const res = await activities.saveMany({
+        updates: [moveUpdate({ ...row, accountId: other.accountId }, isMoneyOut(row) ? "WITHDRAWAL" : "DEPOSIT")],
+      });
+      if (res.errors?.length) throw new Error(res.errors.map((e) => e.message).join("; "));
+    } catch (err) {
+      await activities.linkTransfer(pair.transferOut.id, pair.transferIn.id).catch(() => {});
+      throw err;
+    }
+    released++;
+  }
+  return released;
 }
 
 const MOVE_TYPES = ["WITHDRAWAL", "DEPOSIT", "TRANSFER_OUT", "TRANSFER_IN"];

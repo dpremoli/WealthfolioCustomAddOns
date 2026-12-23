@@ -73,6 +73,9 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
 
   async function tick(trigger: string): Promise<void> {
     if (stopped || running) return;
+    // Taken before the first await: a trigger that fires while this one is still reading storage
+    // must find the guard set. Only the tick that took it reaches the `finally` below.
+    running = true;
     try {
       await ensureMigrated(ctx); // v1 → v2 storage layout must be in place before reading
       await cashIsaStep(trigger);
@@ -89,7 +92,6 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
       }
       if (dueIds.size === 0) return;
 
-      running = true;
       const result = await runSyncAll(ctx, { onlyConnectionIds: dueIds });
       const refreshed = result.perAccount.filter((r) => !r.error).length;
       if (refreshed > 0) {

@@ -4,7 +4,8 @@
 // The add-ons are installed through the API of a throwaway container of the same image (the host rewrites
 // manifest.json on install and checks the package), their files are copied out, and the live add-on folders
 // are swapped for them on disk. The live container is never called or restarted. It reads the live data
-// folder and writes only `addons/<our add-ons>` and `backups/` in it. See CLAUDE.md.
+// folder and writes only `addons/<our add-ons>` and `backups/` in it. Opening the database read-only can also
+// make SQLite create its harmless `-shm` and `-wal` files beside it, if the host does not have it open. See CLAUDE.md.
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
@@ -180,9 +181,9 @@ function removeContainer(key) {
   }
 }
 /** Removes what this run started. Never throws: a failure is printed, so it cannot hide the error being handled. */
-export function cleanup(rm = rmSync, stage = liveStage) {
+export function cleanup({ rm = rmSync, stage = liveStage, remove = removeContainer } = {}) {
   for (const key of [...started]) {
-    if (!removeContainer(key)) console.error(`Could not remove the container ${key}. Remove it with: docker rm -f ${key}`);
+    if (!remove(key)) console.error(`Could not remove the container ${key}. Remove it with: docker rm -f ${key}`);
     started.delete(key);
   }
   try {
@@ -194,7 +195,7 @@ export function cleanup(rm = rmSync, stage = liveStage) {
 export const summary = () => (changes.length ? `Written in the live data folder: ${changes.join("; ")}.` : "Nothing was changed.");
 
 function installHooks() {
-  process.on("exit", cleanup);
+  process.on("exit", () => cleanup());
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     process.on(signal, () => {
       if (critical) return void (pending = signal);
@@ -265,6 +266,13 @@ function normalise(dir, owner) {
  */
 export async function backupDatabase(src, dest) {
   const partial = `${dest}.partial`;
+  const discard = (files) => {
+    for (const f of files) {
+      try {
+        rmSync(f, { force: true });
+      } catch {} // must not hide the error being handled; the caller reports a partial that is left
+    }
+  };
   writeFileSync(partial, "", { mode: 0o600, flag: "wx" }); // exists before any data is written
   try {
     const sqlite = await import("node:sqlite").catch(() => null);
@@ -289,8 +297,9 @@ export async function backupDatabase(src, dest) {
     }
     if (check !== "ok") throw new Stop(`The database copy failed its quick_check (${check}).`);
     renameSync(partial, dest);
+    discard([`${partial}-wal`, `${partial}-shm`]); // the sqlite3 program can leave these
   } catch (e) {
-    for (const f of [partial, `${partial}-wal`, `${partial}-shm`]) rmSync(f, { force: true });
+    discard([partial, `${partial}-wal`, `${partial}-shm`]);
     throw /not a database/i.test(e.message) ? new Stop(`${e.message}\nThe live database may be encrypted, which this script cannot copy.`) : e;
   }
 }
@@ -317,7 +326,11 @@ export async function applyToLive({ dataHost, addonsDir, dbFile, staging, plan, 
       chownSync(d, owner.uid, owner.gid);
     }
     changes.push(`${rel(dbBackup)} (copy of the database)`);
-    await backup(dbFile, dbBackup).catch((e) => (changes.pop(), Promise.reject(e)));
+    await backup(dbFile, dbBackup).catch((e) => {
+      changes.pop();
+      if (existsSync(`${dbBackup}.partial`)) changes.push(`${rel(dbBackup)}.partial (unfinished copy of the database: delete it)`);
+      throw e;
+    });
     chownSync(dbBackup, owner.uid, owner.gid);
     liveStage = path.join(backups, `.staging-${when}`); // on the file system of the add-ons, so a rename is atomic
     cpSync(staging, liveStage, { recursive: true });
@@ -330,7 +343,10 @@ export async function applyToLive({ dataHost, addonsDir, dbFile, staging, plan, 
     try {
       swap(items);
     } finally {
-      changes.push(`add-on folders swapped: ${items.filter((i) => !existsSync(i.staged)).map((i) => i.id).join(", ") || "none"}`);
+      const ids = (test) => items.filter(test).map((i) => i.id).join(", ");
+      changes.push(`add-on folders swapped: ${ids((i) => !existsSync(i.staged)) || "none"}`);
+      const missing = ids((i) => i.was !== null && !existsSync(i.live));
+      if (missing) changes.push(`MISSING from ${rel(addonsDir)}: ${missing} (the old folder is in ${rel(addonsBackup)})`);
     }
     for (const p of plan) {
       const v = JSON.parse(readFileSync(path.join(addonsDir, p.id, "manifest.json"), "utf8")).version;

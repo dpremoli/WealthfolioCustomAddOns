@@ -305,6 +305,31 @@ test("apply: a failing swap is reported, with the folders done so far and no sta
   rmSync(t.root, { recursive: true });
 });
 
+test("apply: an old folder that could not be put back is listed as missing", { skip: !canBackup }, async () => {
+  changes.length = 0;
+  const t = live();
+  const swap = ([a]) => {
+    renameSync(a.live, a.backup);
+    throw new SwapError("Stopped at a: boom");
+  };
+  await assert.rejects(applyToLive(t.args, { swap }), /boom/);
+  assert.match(summary(), /swapped: none; MISSING from addons: a \(the old folder is in backups\/addons_20260101_000000_before-install\)/);
+  rmSync(t.root, { recursive: true });
+});
+
+test("apply: an unfinished database copy that could not be deleted is listed", async () => {
+  changes.length = 0;
+  const t = live({ withDb: false });
+  const backup = async (_src, dest) => {
+    writeFileSync(`${dest}.partial`, "half");
+    throw new Error("read-only file system");
+  };
+  await assert.rejects(applyToLive(t.args, { backup }), /read-only file system/);
+  assert.match(summary(), /before-addon-install\.db\.partial \(unfinished copy/);
+  assert.doesNotMatch(summary(), /\(copy of the database\)|swapped/);
+  rmSync(t.root, { recursive: true });
+});
+
 test("apply: a backups folder that is a link, or a file, or points elsewhere is refused before anything is written", () => {
   for (const make of [
     (d, other) => symlinkSync(other, path.join(d, "backups")),
@@ -331,7 +356,8 @@ test("cleanup never throws: a container that cannot be removed is named, a faili
   console.error = (m) => logged.push(m);
   try {
     started.add("wf-install-live-test-does-not-exist");
-    assert.doesNotThrow(() => cleanup(() => { throw new Error("disk gone"); }, "/some/stage"));
+    const rm = () => { throw new Error("disk gone"); };
+    assert.doesNotThrow(() => cleanup({ rm, stage: "/some/stage", remove: () => false }));
   } finally {
     console.error = log;
   }

@@ -171,7 +171,8 @@ export function unsavedMessage(unsaved: UnsavedRow[]): string | undefined {
   );
 }
 
-function errText(e: unknown): string {
+/** A readable message from whatever a host call threw (an Error, a string or an object). */
+export function errText(e: unknown): string {
   if (e instanceof Error) return e.message;
   if (typeof e === "string") return e;
   try {

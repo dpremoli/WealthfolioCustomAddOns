@@ -17,6 +17,7 @@ export {
 export { pendingRows, recordRefused } from "./refused-import";
 export {
   describeUnsaved,
+  errText,
   importStoredRows,
   readImportResult,
   reasonOf,
@@ -26,6 +27,7 @@ export {
   type ImportRead,
   type UnsavedRow,
 } from "./host-import";
+export { saveUpdates, unsavedUpdatesNote, type UnsavedUpdate } from "./host-save";
 export {
   brokeredRequest,
   brokeredJson,

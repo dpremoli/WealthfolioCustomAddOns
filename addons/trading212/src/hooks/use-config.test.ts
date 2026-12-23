@@ -297,6 +297,32 @@ describe("clearAccountData", () => {
     expect(host.rows()).toMatchObject([{ accountId: "bank", activityType: "WITHDRAWAL", amount: 300 }]);
   });
 
+  it("deletes the two legs of a linked pair together, wherever they fall in a long history", async () => {
+    // Wealthfolio deletes both legs when one is named, so a call that names the other leg later
+    // names a row that is gone: the whole call is refused and the account is left half deleted.
+    const host = new FakeWealthfolio([{ id: "inv", name: "Invest", provider: "trading212-addon", providerAccountId: "1" }]);
+    const ids: string[] = [];
+    for (let i = 0; i < 250; i++) {
+      const activityType = i === 0 || i === 99 ? "TRANSFER_OUT" : i === 100 || i === 200 ? "TRANSFER_IN" : "DEPOSIT";
+      await host.ctx.api.activities.import([
+        { accountId: "inv", activityType, amount: i + 1, date: "2026-03-10", currency: "GBP", symbol: "$CASH-GBP", isValid: true, isDraft: false },
+      ]);
+      ids.push(host.rows("inv").at(-1)!.id);
+    }
+    // One pair with a leg on each side of the old chunk of 100 (rows 99 and 100), one far apart (0 and 200).
+    await host.ctx.api.activities.linkTransfer(ids[99]!, ids[100]!);
+    await host.ctx.api.activities.linkTransfer(ids[0]!, ids[200]!);
+    const calls: string[][] = [];
+    const real = host.ctx.api.activities.saveMany;
+    host.ctx.api.activities.saveMany = async (req) => (calls.push(req.deleteIds ?? []), real(req));
+
+    const note = await clearAccountData(host.ctx, "c1", "inv", "TRANSACTIONS");
+
+    expect(host.rows("inv")).toEqual([]);
+    expect(calls).toHaveLength(1);
+    expect(note).toBe("Deleted 250 Transactions-mode activities.");
+  });
+
   it("stops at a delete the host refuses, before resetting sync state", async () => {
     const { ctx, storage } = makeCtx({
       storage: [["t212_sync_c1", JSON.stringify({ lastSync: "2026-01-01", importedRefs: [] })]],

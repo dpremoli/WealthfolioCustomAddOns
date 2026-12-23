@@ -107,20 +107,22 @@ scenario must give exactly that answer:
 - the recorded wrong answer: the test passes;
 - anything else, including a crash with any other message than a recorded one: the test fails as a new problem.
 
-Seen in the spike, for the fake host before #35 to #37 merged (the first three are fixed and their entries deleted):
+Seen in the spike, for the fake host before #35 to #37 merged. The first six rows are fixed and have no entry; five gaps
+remain in `known-gaps.ts` (the last five rows; the fifth was found later, by a scenario for `import`):
 
 | Scenario | Real 3.14.0 | Fake host |
 | --- | --- | --- |
-| delete one leg of a linked pair | deletes both | deletes one (fixed in #36) |
+| delete one leg of a linked pair | deletes both, `deleted` lists both | deletes one (fixed in #36) |
 | change a linked leg's type | refused, nothing stored | accepted (fixed in #36) |
 | `unlinkTransfer` | works; the bank row then survives deleting the other | missing (added in #36) |
 | link a WITHDRAWAL with a DEPOSIT | refused; needs TRANSFER_OUT and TRANSFER_IN | accepted (fixed in PR 2) |
 | `saveMany` with one good update and one for an unknown id | stores neither, answers with `errors` | stores the good one (fixed in PR 2) |
-| `saveMany` deleting an unknown id | an entry in `errors` | reported as deleted |
+| `saveMany` deleting an unknown id | an entry in `errors` | reported as deleted (fixed in PR 2) |
 | amounts and dates from `getAll` | strings | numbers and a `Date` |
 | rows skipped when one has a bad date | 1 | 2 |
 | calling a function the manifest doesn't declare | refused | accepted |
 | spending rules | second unchanged sync saves none | no spending API |
+| `import` of a TRANSFER_OUT and a TRANSFER_IN of the same day and amount, in one call | links them (not when sent in two calls, nor with different amounts) | never links; a test that needs a pair calls `linkTransfer` |
 
 ### B. Smoke and UI checks in the real host (PR 2)
 
@@ -222,13 +224,13 @@ same with `CLAUDE.md`. The rules aren't listed here, because a copy would go sta
 reported as skipped, and we could not show that GitHub never counts that as a skipped dependency, which
 would stop releases without a message. `release.yml` calls `ci.yml`, which has one job and no inputs.
 
-**Time.** PR 1 is measured on GitHub (three runs); PR 2 is an estimate.
+**Time.** Measured on GitHub: PR 1 over three runs, PR 2 over one.
 
 | | Now | PR 1 | PR 2 |
 | --- | --- | --- | --- |
-| `check` | 1.2–1.5 min | 1.1 min | the same |
-| `host` | — | 0.9 min | about 2 min |
-| Pull request (the two workflows run in parallel) | 1.2–1.5 min | 1.1 min | about 2 min |
+| `check` | 1.2–1.5 min | 1.1 min | 1.8 min |
+| `host` | — | 0.9 min | 2.2 min |
+| Pull request (the two workflows run in parallel) | 1.2–1.5 min | 1.1 min | 2.2 min |
 
 **Release.** `release.yml` already runs type-check and tests for the add-on it releases, the kit's tests, and
 the bundle check. It skips the other add-ons, the tooling tests and the rules check, and doesn't wait for
@@ -314,8 +316,10 @@ otherwise in this task.
 - **Enforcing unused permissions.** Not a rule in this repo. Trading 212 does declare
   `snapshots.getAll` and `snapshots.delete` without calling them; worth a look.
 - **Pull requests against `latest`.** A host release would turn unrelated PRs red. The weekly run does it.
-- **Weekly runs on 3.11.0.** The pinned version is 3.14.0. It can be run by hand; two contract scenarios are known
-  to differ there (changing a linked leg's type, updating an unknown id).
+- **Weekly runs on 3.11.0.** The pinned version is 3.14.0. It can be run by hand; four contract scenarios are known
+  to differ there (`linked-type-change`, `unlink-then-delete`, `update-unknown-id`, `save-many-is-atomic`), as `host.yml` says. The page
+  audit also finds `revolut:/import` contrast 1.85:1 at 360px, dark, filled there: a button drawn by that host's own
+  stylesheet, which the add-on does not change.
 - **Checking versions quoted in the README.** Parsing prose is brittle, and a stale number there breaks nothing.
 
 ## Risks
@@ -326,4 +330,6 @@ otherwise in this task.
 - No branch protection: a red PR can still be merged. Requiring `check` and `host` is a repository
   setting only the owner can change.
 - Recorded wrong answers may change when other PRs merge. At the rebase onto #35 to #37 three entries closed
-  (the fake host now answers as the real one) and no other answer changed; seven gaps remain.
+  (the fake host now answers as the real one) and no other answer changed; seven gaps remained, and four remained
+  after PR 2 closed `link-needs-transfer-types`, `save-many-is-atomic` and `delete-unknown-id`. A later scenario,
+  `import-links-transfer-pair`, made it five.

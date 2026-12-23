@@ -1,5 +1,5 @@
 import type { AddonContext } from "@wealthfolio/addon-sdk";
-import { minorUnit } from "@wf-addons/kit";
+import { minorUnit, saveUpdates } from "@wf-addons/kit";
 import { convertRate, type RateLike } from "./verify";
 
 /** A stored trade as `activities.getAll` returns it (the fields the repair needs). */
@@ -10,6 +10,8 @@ export interface StoredTrade {
   date: Date | string;
   currency?: string | null;
   fxRate?: number | string | null;
+  /** Sent back with the update: Wealthfolio 3.11 clears a comment that an update leaves out. */
+  comment?: string | null;
 }
 
 // The major currencies of the minor units Wealthfolio converts, with their size (GBP: 100 pence).
@@ -55,8 +57,9 @@ export function pennyRateTrades(
 
 /**
  * Puts right the trades stored with a rate per penny (see {@link pennyRateTrades}): updates each
- * one's rate in place (`saveMany` patches only the fields it is given), so its cash and cost come
- * to what Trading 212 took. Returns how many were fixed. Never throws.
+ * one's rate in place (`saveMany` patches only the fields it is given, but 3.11 clears an omitted
+ * comment, so that is sent back), so its cash and cost come to what Trading 212 took. Returns how
+ * many Wealthfolio stored. Never throws.
  */
 export async function healPennyRates(
   ctx: AddonContext,
@@ -77,27 +80,27 @@ export async function healPennyRates(
       const ccys = [...new Set(unchecked.map((r) => r.currency))].join(", ");
       log.push(`Could not check the exchange rate of ${unchecked.length} trade(s) in ${ccys}: Wealthfolio has no rate to ${accountCurrency}.`);
     }
-    let fixed = 0;
-    const CHUNK = 100;
-    for (let i = 0; i < fixes.length; i += CHUNK) {
-      const part = fixes.slice(i, i + CHUNK).filter((f) => f.row.id);
-      const res = (await ctx.api.activities.saveMany({
-        updates: part.map(({ row, fxRate }) => ({
+    // One call for all of them: a trade Wealthfolio refuses must not cost the others their fix.
+    const { saved, unsaved } = await saveUpdates(
+      (req) => ctx.api.activities.saveMany(req),
+      fixes
+        .filter((f) => f.row.id)
+        .map(({ row, fxRate }) => ({
           id: row.id!,
           accountId,
           activityType: String(row.activityType),
           activityDate: day(row.date),
           currency: String(row.currency),
           fxRate,
+          comment: row.comment ?? null,
         })),
-      })) as { errors?: { id?: string; message: string }[] } | undefined;
-      const failed = new Set((res?.errors ?? []).map((e) => e.id));
-      for (const e of res?.errors ?? []) log.push(`Could not fix the rate of trade ${e.id ?? "?"}: ${e.message}`);
-      for (const f of part) {
-        if (failed.has(f.row.id)) continue;
-        f.row.fxRate = f.fxRate;
-        fixed++;
-      }
+    );
+    for (const u of unsaved) log.push(`Could not fix the rate of trade ${u.update.id}: ${u.reason}`);
+    let fixed = 0;
+    for (const f of fixes) {
+      if (!f.row.id || !saved.has(f.row.id)) continue;
+      f.row.fxRate = f.fxRate;
+      fixed++;
     }
     if (fixed > 0) {
       log.push(

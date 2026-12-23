@@ -30,6 +30,10 @@ Sandbox rules that bite:
   store below with `pendingRows` (before reconciling) and `recordRefused` (after importing).
   Test against the kit's fake host (`@wf-addons/kit/testing`), which behaves that
   way, not a mock that accepts whatever is sent.
+- `saveMany` stores all of a call or none, and refuses by an entry in `errors` or by throwing (which names no
+  row): one bad row costs the good ones their update. Use the kit's `saveUpdates` for independent updates;
+  check `errors` yourself for deletes and linked pairs, which must stay in one call; always send `comment`
+  (3.11 clears it when omitted).
 - A row the host refuses on every call (unresolvable symbol, bad date) must not hold a sync's
   watermark: move the watermark on and keep the row in the kit's `refused-rows` store (own storage
   key per connection: row, host reason, attempts), retry it at the start of every sync, remove it once

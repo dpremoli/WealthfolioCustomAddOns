@@ -1,5 +1,5 @@
 import type { ActivityImport, AddonContext, ImportActivitiesResult } from "@wealthfolio/addon-sdk";
-import { contentKey, reasonOf, selectNewActivities, type ExistingActivityLike, type RefusedUnit } from "@wf-addons/kit";
+import { contentKey, errText, reasonOf, selectNewActivities, type ExistingActivityLike, type RefusedUnit } from "@wf-addons/kit";
 
 /**
  * Rows per checkImport/import call. Wealthfolio has no row cap for add-on imports (the web
@@ -91,7 +91,7 @@ export interface ImportOptions {
 export class ActivityImporter {
   private readonly existing = new Map<string, ExistingActivityLike[]>();
   private readonly cardAccounts: Set<string>;
-  /** When the last import call that wrote rows returned (ms), 0 when none did. */
+  /** When the last call that wrote rows (an import, a delete) returned (ms), 0 when none did. */
   lastWriteAt = 0;
 
   constructor(
@@ -126,6 +126,28 @@ export class ActivityImporter {
     const gone = new Set(ids);
     const rows = this.existing.get(accountId);
     if (rows) this.existing.set(accountId, rows.filter((r) => !gone.has((r as { id?: string }).id ?? "")));
+  }
+
+  /**
+   * Deletes rows in ONE call (never chunked: the two legs of a linked pair must not fall into
+   * different calls). Wealthfolio deletes the other leg of a linked pair too, so what it answers in
+   * `deleted` is forgotten, in every account read so far. Throws, forgetting nothing, when it refuses
+   * (`errors`), deletes nothing, or the call fails. Returns how many rows it deleted.
+   */
+  async deleteRows(ids: string[]): Promise<number> {
+    if (ids.length === 0) return 0;
+    const res = await this.ctx.api.activities.saveMany({ deleteIds: ids });
+    const errors = res?.errors ?? [];
+    if (errors.length > 0) {
+      throw new Error(`Wealthfolio did not delete the rows: ${errors[0]!.message}${errors.length > 1 ? ` (and ${errors.length - 1} more)` : ""}`);
+    }
+    const gone = (res?.deleted ?? []).map((r) => r.id).filter((id): id is string => !!id);
+    // No error and nothing deleted is no success either.
+    if (gone.length === 0) throw new Error("Wealthfolio answered without deleting any of the rows");
+    for (const accountId of this.existing.keys()) this.forget(accountId, gone);
+    // The delete sets off a recalculation: the check against Trading 212 has to wait for it.
+    this.lastWriteAt = Date.now();
+    return gone.length;
   }
 
   // Not named `import`: the host rewrites every dynamic `import(` its lexer reports in the
@@ -425,16 +447,6 @@ function chunked(units: ImportUnit[], size: number): ImportUnit[][] {
 function halves<T>(xs: T[]): [T[], T[]] {
   const mid = Math.ceil(xs.length / 2);
   return [xs.slice(0, mid), xs.slice(mid)];
-}
-
-function errText(e: unknown): string {
-  if (e instanceof Error) return e.message;
-  if (typeof e === "string") return e;
-  try {
-    return JSON.stringify(e);
-  } catch {
-    return String(e);
-  }
 }
 
 /** One log line for a row Wealthfolio did not import: type, date, asset and reason. */

@@ -362,6 +362,10 @@ export default function SettingsPage({ ctx, location }: AddonPageProps) {
     if (settings) showSettings(settings);
   }, [settings]);
 
+  // Until the saved options are here (null when none are), the page holds the defaults, and saving one
+  // option would write those over the others: nothing can be changed yet.
+  const settingsLoaded = settings !== undefined;
+
   function showSettings(s: T212Settings) {
     setEnv(s.env);
     setAutoSync(s.autoSync !== false);
@@ -460,7 +464,7 @@ export default function SettingsPage({ ctx, location }: AddonPageProps) {
   // With accounts already there, adding another is rare: keep its long form out of the way. It
   // stays open after adding one, so the result and the way to the first sync are seen.
   const showAdd = adding || (loaded && !hasConnections);
-  const environment = (
+  const environment = settingsLoaded && (
     <Choice
       label="Environment"
       value={env}
@@ -712,13 +716,14 @@ export default function SettingsPage({ ctx, location }: AddonPageProps) {
         </CardHeader>
         <CardContent className="space-y-5">
           {hasApiAccounts && environment}
-          {hasApiAccounts && <Separator />}
+          {hasApiAccounts && environment && <Separator />}
 
           <SwitchRow
             icon="CloudSync"
             title="Automatic sync"
             description="Refresh already-synced accounts about once a day (and when Wealthfolio refreshes its portfolio) while the app is open. The first sync of a new account is always manual."
             checked={autoSync}
+            disabled={!settingsLoaded}
             onChange={(v) => void saveOption({ autoSync: v })}
           />
           <SwitchRow
@@ -726,6 +731,7 @@ export default function SettingsPage({ ctx, location }: AddonPageProps) {
             title="Extract card transactions"
             description="Route Trading 212 card spending into a dedicated “<name> Card” cash account, with the merchant category mapped to a Wealthfolio spending label — so the Spending module can categorise it. Skipped for Stocks ISA accounts (no card). Works in both Holdings and Transactions modes."
             checked={extractCard}
+            disabled={!settingsLoaded}
             onChange={(v) => void saveOption({ extractCard: v })}
           />
           {extractCard && (
@@ -756,6 +762,7 @@ export default function SettingsPage({ ctx, location }: AddonPageProps) {
             title="Monthly interest totals"
             description="Trading 212 pays interest on cash daily, which is thousands of rows over a few years. When on, a Transactions-mode backfill imports one interest row per month (for months before the backfill) instead. Applies to the next full backfill; switching it never counts interest twice."
             checked={monthlyInterest}
+            disabled={!settingsLoaded}
             onChange={(v) => void saveOption({ monthlyInterest: v })}
           />
 
@@ -775,12 +782,14 @@ function SwitchRow({
   title,
   description,
   checked,
+  disabled,
   onChange,
 }: {
   icon: keyof typeof Icons;
   title: string;
   description: string;
   checked: boolean;
+  disabled: boolean;
   onChange: (v: boolean) => void;
 }) {
   const Icon = Icons[icon];
@@ -804,6 +813,7 @@ function SwitchRow({
         id={id}
         aria-describedby={`${id}-help`}
         checked={checked}
+        disabled={disabled}
         onCheckedChange={onChange}
         className="mt-0.5 shrink-0"
       />

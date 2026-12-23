@@ -14,7 +14,9 @@ import {
   recordRefused,
   refusedError,
   saveRefused,
+  saveUpdates,
   trading212Refs,
+  unsavedUpdatesNote,
   withoutUnsaved,
   type ImportLedger,
   type RefusedRows,
@@ -37,6 +39,8 @@ export interface ImportOutcome {
    * they wait in `refused` and are sent again with every import.
    */
   unsaved: UnsavedRow[];
+  /** Set when Wealthfolio did not accept some rewrites: those rows stay as they were and are tried again when next read. */
+  updateNote?: string;
   /** Every row Wealthfolio is refusing now (this call's and earlier ones), across accounts. */
   refused: RefusedRows;
 }
@@ -110,32 +114,32 @@ export async function importRows(
       : refused;
 
   let updated = 0;
+  let updateNote: string | undefined;
   if (stale.length > 0) {
-    // Best effort: a refused update leaves the row as it was, and the next import retries it.
-    const res = await ctx.api.activities
-      .saveMany({
-        updates: stale.map(({ row, activity }) => ({
-          id: row.id,
-          accountId,
-          activityType: activity.activityType,
-          subtype: activity.subtype ?? null,
-          activityDate: activity.date ?? row.date,
-          amount: activity.amount,
-          currency: activity.currency,
-          comment: activity.comment ?? null,
-        })),
-      })
-      .catch(() => null);
-    if (!res) return { imported, updated: 0, duplicates: present.length + adopted.length, unsaved, refused: refusedNow };
-    const failed = new Set((res.errors ?? []).map((e) => e.id));
+    // A row the host refuses stays as it was and keeps its old ledger entry, so it is tried again
+    // when it is next read; the others are not held up by it.
+    const result = await saveUpdates(
+      (req) => ctx.api.activities.saveMany(req),
+      stale.map(({ row, activity }) => ({
+        id: row.id,
+        accountId,
+        activityType: activity.activityType,
+        subtype: activity.subtype ?? null,
+        activityDate: activity.date ?? row.date,
+        amount: activity.amount,
+        currency: activity.currency,
+        comment: activity.comment ?? null,
+      })),
+    );
     for (const { row, activity } of stale) {
-      if (failed.has(row.id) || !activity.id) continue;
+      if (!result.saved.has(row.id) || !activity.id) continue;
       ledger[activity.id] = ledgerEntry(accountId, activity);
       updated++;
     }
     await store.set(KEY_IMPORTED_IDS, ledger);
+    updateNote = unsavedUpdatesNote(result.unsaved);
   }
-  return { imported, updated, duplicates: present.length + adopted.length - updated, unsaved, refused: refusedNow };
+  return { imported, updated, duplicates: present.length + adopted.length - updated, unsaved, updateNote, refused: refusedNow };
 }
 
 export interface StatementImportOutcome extends ImportOutcome {
@@ -163,6 +167,7 @@ export async function importStatement(
   const refs = trading212Refs(accounts);
   const total: ImportOutcome = { imported: 0, updated: 0, duplicates: 0, unsaved: [], refused: await loadRefused(ctx.api.storage, KEY_REFUSED) };
   const visited = new Set<string>();
+  const updateNotes: string[] = [];
   for (const currency of new Set(transactions.map((tx) => tx.currency))) {
     const accountId = mapping[currency];
     if (!accountId) continue;
@@ -187,6 +192,7 @@ export async function importStatement(
     total.imported += outcome.imported;
     total.updated += outcome.updated;
     total.duplicates += outcome.duplicates;
+    if (outcome.updateNote) updateNotes.push(outcome.updateNote);
     total.unsaved.push(...outcome.unsaved);
     total.refused = outcome.refused;
   }
@@ -195,11 +201,13 @@ export async function importStatement(
     if (visited.has(accountId)) continue;
     const outcome = await importRows(ctx, accountId, []);
     total.imported += outcome.imported;
+    if (outcome.updateNote) updateNotes.push(outcome.updateNote);
     total.unsaved.push(...outcome.unsaved);
     total.refused = outcome.refused;
   }
 
-  const notes = await linkOwnMoves(ctx, mapping, accounts, opts.savingsAccountId);
+  // Rewrites the host refused come first: they are the ones the user may need to act on.
+  const notes = [...updateNotes, ...(await linkOwnMoves(ctx, mapping, accounts, opts.savingsAccountId))];
   return { ...total, notes, error: refusedError(total.refused) };
 }
 

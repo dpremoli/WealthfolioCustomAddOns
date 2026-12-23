@@ -1,8 +1,11 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import type { ActivityImport } from "@wealthfolio/addon-sdk";
+import { FakeWealthfolio } from "@wf-addons/kit/testing";
+import { ActivityImporter } from "../lib/importer";
 import { KNOWN_SPLITS } from "../lib/known-splits";
-import { useSync, runSyncAll } from "./use-sync";
+import { RefusedRowsStore } from "../lib/refused";
+import { useSync, runSyncAll, fundExistingCardRows } from "./use-sync";
 
 // --- helpers -------------------------------------------------------------
 
@@ -1309,6 +1312,57 @@ describe("useSync — corporate actions and currency conversions in a backfill",
   });
 });
 
+describe("useSync — a penny-rate fix is followed by a check that waits for the recalculation", () => {
+  it("reports the check as not settled when the sync fixed a trade's rate (no events API here, so it cannot wait)", async () => {
+    net(async (url: string) => {
+      const u = String(url);
+      if (u.includes("account/summary")) return jsonResponse({ id: 1, currency: "EUR", cash: { availableToTrade: 250 } });
+      if (u.includes("/positions")) return jsonResponse([]);
+      return jsonResponse({ items: [], nextPagePath: null });
+    });
+    const stored = { id: "rr-1", activityType: "BUY", date: "2024-10-15T10:00:00.000Z", currency: "GBP", fxRate: 0.0119762 };
+    const { ctx, storage } = makeCtx({
+      syncStates: { c1: { lastSync: "2026-01-01T00:00:00.000Z", importedRefs: [], verification: { ok: false, mismatches: ["x"], positions: 0, checkedAt: "2026-01-01T00:00:00.000Z", settled: true } } as never },
+      existingAccounts: [{ id: "acc-1", providerAccountId: "", currency: "EUR" } as never],
+      existingActivities: [stored],
+      holdings: [{ holdingType: "cash", quantity: 250, localCurrency: "EUR" }],
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (ctx.api as any).exchangeRates = { getAll: async () => [{ fromCurrency: "GBP", toCurrency: "EUR", rate: 1.17 }] };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { result } = renderHook(() => useSync(ctx as any));
+    await act(async () => {
+      await result.current.syncAll();
+    });
+    const r = result.current.results!.perAccount[0];
+    expect(r.log?.join("\n")).toMatch(/Fixed the exchange rate of 1 trade priced in pence/);
+    expect(r.verification?.settled).toBe(false);
+    expect(JSON.parse(storage.get("t212_sync_c1")!).verification.settled).toBe(false);
+  });
+
+  it("stays settled when nothing was written", async () => {
+    net(async (url: string) => {
+      const u = String(url);
+      if (u.includes("account/summary")) return jsonResponse({ id: 1, currency: "EUR", cash: { availableToTrade: 250 } });
+      if (u.includes("/positions")) return jsonResponse([]);
+      return jsonResponse({ items: [], nextPagePath: null });
+    });
+    const { ctx } = makeCtx({
+      syncStates: { c1: { lastSync: "2026-01-01T00:00:00.000Z", importedRefs: [], verification: { ok: false, mismatches: ["x"], positions: 0, checkedAt: "2026-01-01T00:00:00.000Z", settled: true } } as never },
+      existingAccounts: [{ id: "acc-1", providerAccountId: "", currency: "EUR" } as never],
+      holdings: [{ holdingType: "cash", quantity: 250, localCurrency: "EUR" }],
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (ctx.api as any).exchangeRates = { getAll: async () => [{ fromCurrency: "GBP", toCurrency: "EUR", rate: 1.17 }] };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { result } = renderHook(() => useSync(ctx as any));
+    await act(async () => {
+      await result.current.syncAll();
+    });
+    expect(result.current.results!.perAccount[0].verification?.settled).toBe(true);
+  });
+});
+
 describe("useSync — monthly interest totals", () => {
   it("folds a finished month's daily interest into one row during the backfill", async () => {
     const row = (day: string, amount: string, id: string) =>
@@ -1639,5 +1693,97 @@ describe("useSync — HOLDINGS instrument metadata", () => {
     expect(result.perAccount[0].error).toBeUndefined();
     expect(result.perAccount[0].log.join("\n")).toMatch(/Instrument metadata unavailable \(.*too large\)/);
     expect(snapshotsSave).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("fundExistingCardRows against the fake host", () => {
+  const day = "2026-03-02T12:00:00.000Z";
+  const cashRow = (id: string, accountId: string, activityType: string, amount: number, comment?: string): ActivityImport => ({
+    id,
+    accountId,
+    activityType: activityType as ActivityImport["activityType"],
+    date: day,
+    symbol: "$CASH-GBP",
+    amount,
+    currency: "GBP",
+    isValid: true,
+    isDraft: false,
+    comment,
+  });
+  const funding = (n: number, from: string, to: string, amount: number): ActivityImport[] => [
+    cashRow(`out-${n}`, from, "TRANSFER_OUT", amount, "Card funding"),
+    cashRow(`in-${n}`, to, "TRANSFER_IN", amount, "Card funding"),
+  ];
+  const newHost = () =>
+    new FakeWealthfolio([
+      { id: "inv", name: "Invest", currency: "GBP" },
+      { id: "card", name: "Card", currency: "GBP" },
+    ]);
+  /** Makes Wealthfolio refuse every delete (an `errors` entry, nothing stored), as 3.14 does for a row it cannot delete. */
+  function refuseDeletes(host: FakeWealthfolio) {
+    const real = host.ctx.api.activities.saveMany;
+    host.ctx.api.activities.saveMany = async (req) =>
+      req.deleteIds?.length
+        ? { created: [], updated: [], deleted: [], createdMappings: [], errors: req.deleteIds.map((id) => ({ id, action: "delete", message: "Activity error: refused" })) }
+        : real(req);
+  }
+  const fund = (host: FakeWealthfolio, importer: ActivityImporter, log: string[]) =>
+    fundExistingCardRows(host.ctx, importer, "inv", "card", log, new RefusedRowsStore(host.ctx, "c1"));
+  const ofType = (host: FakeWealthfolio, account: string, type: string) => host.rows(account).filter((r) => r.activityType === type);
+
+  it("never logs a refused delete of orphaned funding as done, and adds no second pair", async () => {
+    const host = newHost();
+    // A card spend and its funding leg on the card account, whose partner on Invest is gone.
+    await new ActivityImporter(host.ctx).importRows([[cashRow("spend", "card", "WITHDRAWAL", 5, "Shop"), cashRow("leg", "card", "TRANSFER_IN", 5, "Card funding")]]);
+    refuseDeletes(host);
+
+    const log: string[] = [];
+    await fund(host, new ActivityImporter(host.ctx), log);
+
+    expect(log.join("\n")).not.toMatch(/deleted \d+ funding/);
+    expect(log.join("\n")).toMatch(/could not delete 1 orphaned funding transfers? \(.*refused/);
+    // The orphan is still the only funding leg on the card account.
+    expect(ofType(host, "card", "TRANSFER_IN")).toHaveLength(1);
+  });
+
+  it("never logs a refused delete of a refund imported twice as done", async () => {
+    const host = newHost();
+    const importer = new ActivityImporter(host.ctx);
+    await importer.importRows([[cashRow("c", "card", "CREDIT", 8.54, "Refund")], [cashRow("d", "card", "DEPOSIT", 8.54, "Refund again")], funding(1, "card", "inv", 8.54)]);
+    refuseDeletes(host);
+
+    const log: string[] = [];
+    await fund(host, new ActivityImporter(host.ctx), log);
+
+    expect(log.join("\n")).not.toMatch(/deleted \d+ rows? 2\.6\.4/);
+    expect(log.join("\n")).toMatch(/could not delete 1 refund rows imported twice/);
+    expect(ofType(host, "card", "DEPOSIT")).toHaveLength(1);
+  });
+
+  it("two refund pairs on one day, linked crosswise, end with one funding pair for the one refund left", async () => {
+    const host = newHost();
+    // This sync stored the rows itself, so the importer's view holds them under its own ids.
+    const importer = new ActivityImporter(host.ctx);
+    await importer.importRows([
+      [cashRow("c", "card", "CREDIT", 8.54, "Amazon refund")],
+      [cashRow("d", "card", "DEPOSIT", 8.54, "AMAZON · Shopping")],
+      funding(1, "card", "inv", 8.54),
+      funding(2, "card", "inv", 8.54),
+    ]);
+    expect(importer.lastWriteAt).not.toBe(0);
+    const [out1, out2] = ofType(host, "card", "TRANSFER_OUT").map((r) => r.id);
+    const [in1, in2] = ofType(host, "inv", "TRANSFER_IN").map((r) => r.id);
+    await host.ctx.api.activities.linkTransfer(out1!, in2!);
+    await host.ctx.api.activities.linkTransfer(out2!, in1!);
+
+    const log: string[] = [];
+    await fund(host, importer, log);
+
+    // One refund is left (the older CREDIT), and one pair funds it.
+    expect(ofType(host, "card", "CREDIT")).toHaveLength(1);
+    expect(ofType(host, "card", "DEPOSIT")).toHaveLength(0);
+    expect(ofType(host, "card", "TRANSFER_OUT")).toHaveLength(1);
+    expect(ofType(host, "inv", "TRANSFER_IN")).toHaveLength(1);
+    expect(log.join("\n")).toMatch(/Card refunds: deleted 5 rows/);
   });
 });

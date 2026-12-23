@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ActivityImport, AddonContext } from "@wealthfolio/addon-sdk";
+import { FakeWealthfolio } from "@wf-addons/kit/testing";
 import { ActivityImporter, describeRejected } from "./importer";
 
 const cash = (id: string, amount: number, extra: Partial<ActivityImport> = {}): ActivityImport => ({
@@ -95,6 +96,73 @@ describe("ActivityImporter", () => {
     const pair = [cash("a", 1, { activityType: "TRANSFER_OUT" }), cash("b", 1, { activityType: "TRANSFER_IN", accountId: "card" })];
     await new ActivityImporter(t.ctx, 3).importRows([[cash("x", 5)], [cash("y", 6)], pair]);
     expect(t.calls.map((c) => c.map((r) => r.id))).toEqual([["x", "y"], ["a", "b"]]);
+  });
+});
+
+describe("ActivityImporter.deleteRows", () => {
+  /** An investing and a card account holding a linked funding pair and one more row, read by an importer. */
+  async function linkedPair() {
+    const wf = new FakeWealthfolio([
+      { id: "inv", name: "Invest", currency: "EUR" },
+      { id: "card", name: "Card", currency: "EUR" },
+    ]);
+    const out = cash("o", 5, { activityType: "TRANSFER_OUT" });
+    const inn = cash("i", 5, { activityType: "TRANSFER_IN", accountId: "card" });
+    await new ActivityImporter(wf.ctx).importRows([[out, inn], [cash("d", 9)]]);
+    const importer = new ActivityImporter(wf.ctx);
+    const [inv, card] = [await importer.existingIn("inv"), await importer.existingIn("card")];
+    const idOf = (rows: unknown[], type: string) => (rows as { id: string; activityType: string }[]).find((r) => r.activityType === type)!.id;
+    const [outId, inId] = [idOf(inv, "TRANSFER_OUT"), idOf(card, "TRANSFER_IN")];
+    await wf.ctx.api.activities.linkTransfer(outId, inId);
+    return { wf, importer, outId, inId };
+  }
+
+  it("forgets the linked partner it was not given, in the account it sits in, and counts both", async () => {
+    const { wf, importer, outId, inId } = await linkedPair();
+    expect(await importer.deleteRows([outId])).toBe(2);
+    const held = async (account: string) => ((await importer.existingIn(account)) as unknown as { id: string }[]).map((r) => r.id);
+    expect(await held("card")).not.toContain(inId);
+    expect(await held("inv")).not.toContain(outId);
+    expect(await held("inv")).toHaveLength(1);
+    expect(wf.rows("card")).toHaveLength(0);
+  });
+
+  it("marks a write only when it deleted something, so the check against Trading 212 waits for the recalculation", async () => {
+    const { importer, outId } = await linkedPair();
+    expect(importer.lastWriteAt).toBe(0);
+    await expect(importer.deleteRows([outId, "not-a-row"])).rejects.toThrow();
+    await importer.deleteRows([]);
+    expect(importer.lastWriteAt).toBe(0);
+    await importer.deleteRows([outId]);
+    expect(importer.lastWriteAt).not.toBe(0);
+  });
+
+  it("throws, forgets nothing and deletes nothing when Wealthfolio refuses", async () => {
+    const { wf, importer, outId } = await linkedPair();
+    const before = wf.rows().length;
+    await expect(importer.deleteRows([outId, "not-a-row"])).rejects.toThrow(/not found/i);
+    expect(wf.rows()).toHaveLength(before);
+    expect(await importer.existingIn("inv")).toHaveLength(2);
+    expect(await importer.existingIn("card")).toHaveLength(1);
+  });
+
+  it("does not take an answer that deleted nothing for a success", async () => {
+    const { wf, importer, outId } = await linkedPair();
+    wf.ctx.api.activities.saveMany = async () => ({ created: [], updated: [], deleted: [], createdMappings: [], errors: [] });
+    await expect(importer.deleteRows([outId])).rejects.toThrow(/without deleting/);
+    expect(await importer.existingIn("inv")).toHaveLength(2);
+  });
+
+  it("sends everything in one call and makes none for nothing", async () => {
+    const { wf, importer, outId } = await linkedPair();
+    const real = wf.ctx.api.activities.saveMany;
+    const calls: unknown[] = [];
+    wf.ctx.api.activities.saveMany = async (req) => (calls.push(req), real(req));
+    expect(await importer.deleteRows([])).toBe(0);
+    expect(calls).toHaveLength(0);
+    const many = [outId, ...Array.from({ length: 250 }, (_, i) => `gone-${i}`)];
+    await expect(importer.deleteRows(many)).rejects.toThrow();
+    expect(calls).toHaveLength(1);
   });
 });
 

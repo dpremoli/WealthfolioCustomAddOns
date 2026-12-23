@@ -210,11 +210,11 @@ const REASON =
  */
 const SLOW_MODULES_MS = 30_000;
 /**
- * Measured: 100 rows too many, all card spending. A second card account holds the 25 spends again with 50 funding
- * transfers in, and Invest holds each of the 25 transfers out twice. The 50 duplicate keys are those transfers
- * (25 out on Invest, 25 in on the second card account). Trades, deposits, dividends and interest are stored once.
+ * Measured: 50 rows too many, all card spending. A second card account holds the 25 spends again, each with
+ * its funding transfer in (25 + 25 rows). Invest holds its 25 transfers out once and nothing is stored twice
+ * in one account, so there are no duplicate keys. Trades, deposits, dividends and interest are stored once.
  */
-const WRONG = { rows: 209, duplicateKeys: 50 };
+const WRONG = { rows: 159, duplicateKeys: 0 };
 const RIGHT = { rows: ONE_SYNC, duplicateKeys: 0 };
 
 /**

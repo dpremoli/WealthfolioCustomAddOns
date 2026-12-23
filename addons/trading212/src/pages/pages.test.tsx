@@ -147,7 +147,9 @@ describe("pages (smoke)", () => {
     });
     renderPage(SettingsPage, ctx);
     const auto = await screen.findByRole("switch", { name: "Automatic sync" });
-    await waitFor(() => expect(auto.getAttribute("aria-checked")).toBe("true"));
+    // It can be changed once the saved options have loaded.
+    await waitFor(() => expect(auto.hasAttribute("data-disabled")).toBe(false));
+    expect(auto.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(auto);
     await waitFor(() => expect(JSON.parse(storage.get("t212_settings")!).autoSync).toBe(false));
     expect(screen.queryByRole("button", { name: /Save settings/ })).toBeNull();
@@ -156,6 +158,29 @@ describe("pages (smoke)", () => {
     fireEvent.click(auto);
     await waitFor(() => expect(screen.getByText("disk full")).toBeTruthy());
     expect(auto.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("settings: options can't be changed before the saved ones have loaded", async () => {
+    const saved = { env: "demo", autoSync: true, extractCard: true, cardAccountType: "CREDIT_CARD", monthlyInterest: true };
+    const { ctx, storage } = makeCtx({ storage: [["t212_settings", JSON.stringify(saved)]] });
+    let load = () => {};
+    const loading = new Promise<void>((resolve) => (load = resolve));
+    const get = ctx.api.storage.get;
+    vi.spyOn(ctx.api.storage, "get").mockImplementation(async (key) => {
+      if (key === "t212_settings") await loading;
+      return get(key);
+    });
+    renderPage(SettingsPage, ctx);
+    // Still showing the defaults: saving one now would write the other defaults over the saved options.
+    const auto = await screen.findByRole("switch", { name: "Automatic sync" });
+    expect(auto.hasAttribute("data-disabled")).toBe(true);
+    fireEvent.click(auto);
+    load();
+    const card = screen.getByRole("switch", { name: "Extract card transactions" });
+    await waitFor(() => expect(card.getAttribute("aria-checked")).toBe("true"));
+    expect(JSON.parse(storage.get("t212_settings")!)).toEqual(saved);
+    fireEvent.click(auto);
+    await waitFor(() => expect(JSON.parse(storage.get("t212_settings")!)).toEqual({ ...saved, autoSync: false }));
   });
 
   it("settings: the Cash ISA is added from several CSV exports, with no API key fields", async () => {

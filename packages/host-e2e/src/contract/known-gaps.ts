@@ -15,20 +15,6 @@ export interface Gap {
  * (delete the entry), and any other answer or crash fails it as a new problem.
  */
 export const fakeHostGaps: Record<string, Gap> = {
-  "link-needs-transfer-types": {
-    reason:
-      "the fake links a WITHDRAWAL with a DEPOSIT; the real host wants TRANSFER_OUT and TRANSFER_IN",
-    fake: { value: { withdrawalDeposit: "linked", transferOutIn: "linked" } },
-  },
-  "save-many-is-atomic": {
-    reason:
-      "the fake stores the good update of a call whose other update fails; the real host stores neither",
-    fake: { value: { errors: 1, amountAfter: [9] } },
-  },
-  "delete-unknown-id": {
-    reason: "the fake reports an unknown id as deleted; the real host has an entry in `errors`",
-    fake: { value: { errors: [], deleted: 1 } },
-  },
   "numbers-are-strings": {
     reason: "the fake's getAll answers numbers and a Date; the real host answers strings",
     fake: { value: { amount: "number", date: "object", daysAgo: 3 } },
@@ -41,6 +27,11 @@ export const fakeHostGaps: Record<string, Gap> = {
     reason:
       "the fake has no manifest, so it answers a call the real host's permission guard refuses",
     fake: { value: { getAll: "answered", getHoldings: "answered" } },
+  },
+  "import-links-transfer-pair": {
+    reason:
+      "the real host's import links a TRANSFER_OUT and a TRANSFER_IN of the same day and amount sent in one call; the fake never links on import (a test that needs a pair calls linkTransfer)",
+    fake: { value: { sameCall: false, otherAmount: false, separateCalls: false } },
   },
   "rules-saved-once": {
     reason: "the fake has no spending API",

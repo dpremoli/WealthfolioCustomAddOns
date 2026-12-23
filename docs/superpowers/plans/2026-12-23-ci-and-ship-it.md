@@ -41,7 +41,7 @@ Merge order for the user: **#35, #36, #37, PR 1, PR 2.** #35 to #37 have merged.
 
 **Rebase before PR 1 merges:**
 - [x] Delete every list entry whose test now says it is fixed (as expected from #36: `delete-linked-leg`,
-  `linked-type-change`, `unlink-then-delete`; seven entries remain).
+  `linked-type-change`, `unlink-then-delete`; seven entries remained then, four after Task 12).
 - [x] Add the `corrected-payslip` scenario (Task 2). It fails on the real host with Payslips' `payroll.ts`
   from before #36, and passes with the merged code.
 - [x] Record changed wrong answers again, and explain each in the PR text: none changed.
@@ -190,11 +190,13 @@ Every result below was seen on the real 3.14.0 in the spike:
 | `gbx-stored-in-pounds` | 500 GBX stored as 5 GBP |
 | `link-needs-transfer-types` | WITHDRAWAL + DEPOSIT refused; TRANSFER_OUT + TRANSFER_IN accepted |
 | `pair-from-either-leg` | the same pair from both |
-| `linked-type-change` | refused |
-| `delete-linked-leg` | both gone |
+| `linked-type-change` | refused, nothing stored: OUT to WITHDRAWAL in `errors`, IN to CREDIT by throwing |
+| `delete-linked-leg` | both gone, and `deleted` lists both legs |
+| `split-amount-patched` | a SPLIT stored as 0.0096, its `amount` patched to 0.96: stored as sent, asset kept |
 | `unlink-then-delete` | after `unlinkTransfer`, one `saveMany` changes the bank row's type and deletes our leg; the bank row stays |
 | `update-unknown-id`, `delete-unknown-id` | an entry in `errors` |
 | `save-many-is-atomic` | one good and one unknown update: neither stored |
+| `refused-update-is-isolated` | the kit's `saveUpdates` with two good updates and one for an unknown id saves exactly the two |
 | `storage-limits` | 300 KB value refused; key `a/b` refused; missing key gives `null` |
 | `undeclared-call` | refused |
 | `numbers-are-strings` | `typeof amount` and `typeof date` from `getAll` are `string` |
@@ -313,12 +315,13 @@ rows of a single sync (109 for Trading 212) and no duplicates.
   calls it. It keeps one job, `check`, which gains one step, `pnpm check:rules`, **after** `pnpm bundle`.
 - `host.yml`: triggers `pull_request`, a weekly schedule and `workflow_dispatch` with a version (default
   `latest`). One job, `host`: `runs-on: ubuntu-24.04`, `timeout-minutes: 10`, checkout, pnpm, Node, install,
-  `pnpm --filter @wf-addons/host-e2e exec playwright install --with-deps --only-shell chromium`,
+  `pnpm --filter @wf-addons/host-e2e exec playwright install --only-shell chromium` (no system packages: the runner
+  has the libraries, and apt once hung on a mirror until the job's limit),
   `pnpm test:host` (pulls the image first), and upload `test-results` for 7 days even on failure.
   `WF_E2E_TAG` is set through `env`, never written into a `run` line: empty on a pull request (the pinned
   image), `latest` on the schedule, the input on a manual run. `contents: read`. It is a workflow of its own
-  because `release.yml` must not depend on a job that is skipped. Two scenarios are known to fail on 3.11.0
-  (`linked-type-change`, `update-unknown-id`).
+  because `release.yml` must not depend on a job that is skipped. Four scenarios are known to fail on 3.11.0
+  (`linked-type-change`, `unlink-then-delete`, `update-unknown-id`, `save-many-is-atomic`).
 - `release.yml`: add `checks: { uses: ./.github/workflows/ci.yml, permissions: { contents: read } }`, and make
   `release` need `[plan, checks]`. Change nothing else: it keeps its own type-check and tests.
 - [ ] `check` and `host` green on this PR; put the measured `host` time in the spec in place of the estimate.
@@ -435,12 +438,12 @@ After PR 1 has merged.
 **Files:** `packages/addon-kit/src/testing/fake-host.ts`, `fake-host.test.ts`; `known-gaps.ts`. The session that
 owned the fake host has left these to us: #36 has merged.
 
-- [ ] `linkTransfer` refuses anything but one TRANSFER_OUT and one TRANSFER_IN. #36's new tests link a
+- [x] `linkTransfer` refuses anything but one TRANSFER_OUT and one TRANSFER_IN. #36's new tests link a
   WITHDRAWAL with a DEPOSIT: give them transfer types.
-- [ ] `saveMany` applies all of a request or none. An unknown id gives an entry in `errors`.
-- [ ] Delete `link-needs-transfer-types` and `save-many-is-atomic` from the gap list, and any other entry the
+- [x] `saveMany` applies all of a request or none. An unknown id gives an entry in `errors`.
+- [x] Delete `link-needs-transfer-types` and `save-many-is-atomic` from the gap list, and any other entry the
   test reports as fixed (`delete-unknown-id` is in the same function).
-- [ ] `pnpm test` for every add-on. If an add-on's test now fails, it may rely on something the real host
+- [x] `pnpm test` for every add-on. If an add-on's test now fails, it may rely on something the real host
   refuses: that is a possible bug in the add-on. Report it before changing the test.
 
 ### Task 4: Smoke and UI checks
@@ -475,14 +478,14 @@ export interface Finding { check: "sideways-scroll" | "cut-off-text" | "contrast
 - Seeds work out dates from now. They have today's `lastSync`, so no background sync starts, and no assets,
   so no price lookup fails and puts a host message over the page.
 - Screenshots of every filled page go to `test-results/screens/`, in all three settings.
-- [ ] `audit.spec.ts` includes a page of deliberate faults (`page.setContent`): one of each finding is
+- [x] `audit.spec.ts` includes a page of deliberate faults (`page.setContent`): one of each finding is
   reported, and a clean version, with a hidden file input, reports none.
-- [ ] A seed whose marker is missing fails, and names the marker.
-- [ ] Prove it on old code: bundle Trading 212 at `b32d4fe` in a scratch worktree and confirm the cut-off
+- [x] A seed whose marker is missing fails, and names the marker.
+- [x] Prove it on old code: bundle Trading 212 at `b32d4fe` in a scratch worktree and confirm the cut-off
   tiles and contrast findings. Put the output in the PR text, then delete the worktree.
-- [ ] Before #37 the only finding was a cut-off account name in Trading 212's settings, a page #37 rewrites.
+- [x] Before #37 the only finding was a cut-off account name in Trading 212's settings, a page #37 rewrites.
   List what remains after it, and report it.
-- [ ] Put the measured `host` time in the spec.
+- [x] Put the measured `host` time in the spec.
 
 ### Task 5: Import flows
 
@@ -491,11 +494,11 @@ dated from now).
 
 - Upload with `setInputFiles`, press the page's own buttons, and count rows with
   `POST /activities/search`. Find controls by role and name.
-- [ ] Revolut, one currency: every row stored, two identical same-day rows both kept; a second import
+- [x] Revolut, one currency: every row stored, two identical same-day rows both kept; a second import
   adds none.
-- [ ] Revolut, GBP and EUR with "Create all missing accounts": every row stored. #37 fixes this bug
+- [x] Revolut, GBP and EUR with "Create all missing accounts": every row stored. #37 fixes this bug
   (spec, bug 1), so nothing is listed. If it still fails, report it.
-- [ ] Monzo: the same as the first Revolut test.
+- [x] Monzo: the same as the first Revolut test.
 
 ### Task 11 (if still worthwhile): Monzo and Trading 212 sync code on the real host
 

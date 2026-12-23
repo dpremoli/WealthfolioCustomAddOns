@@ -584,29 +584,214 @@ describe("splits stored at a hundredth of their ratio (sent in pence before 2.6.
     expect(minorUnitSplits(rows).map((b) => [b.row.id, b.ratio])).toEqual([["a", 0.96]]);
   });
 
-  it("imports the right ratio in pounds, deletes the wrong row, and Reckitt's quantity comes back", async () => {
+  // As 2.6.2 sent it: a buy, then the consolidation pair as a SPLIT in GBX (Wealthfolio stored 0.0096).
+  const buyRkt: ActivityImport = {
+    id: "t212-order-1", accountId: "inv", activityType: "BUY" as ActivityImport["activityType"], date: "2023-01-10T10:00:00.000Z",
+    symbol: "RKT", exchangeMic: "XLON", instrumentType: "EQUITY", quantity: 0.99155313, unitPrice: 5400, currency: "GBX", isValid: true, isDraft: false,
+  };
+  const splitRkt = (id: string, date = "2024-02-01T07:00:00.000Z"): ActivityImport => ({
+    id, accountId: "inv", activityType: "SPLIT" as ActivityImport["activityType"], date,
+    symbol: "RKT", exchangeMic: "XLON", instrumentType: "EQUITY", amount: 0.96, currency: "GBX", isValid: true, isDraft: false,
+    comment: "Stock split: 0.99155313 → 0.951891 shares",
+  });
+  async function oldReckitt(splits: ActivityImport[] = [splitRkt("t212-split-GB00B24CGK77-202402010700")]) {
     const wf = new FakeWealthfolio([{ id: "inv", name: "Invest", currency: "GBP" }]);
+    await new ActivityImporter(wf.ctx).importRows([[buyRkt], ...splits.map((x) => [x])]);
     const rkt = () => Number(wf.holdings("inv").find((h) => h.instrument?.symbol === "RKT")?.quantity ?? 0);
-    const importer = new ActivityImporter(wf.ctx);
-    // As 2.6.2 sent it: a buy, then the consolidation pair as a SPLIT in GBX.
-    const buy: ActivityImport = {
-      id: "t212-order-1", accountId: "inv", activityType: "BUY" as ActivityImport["activityType"], date: "2023-01-10T10:00:00.000Z",
-      symbol: "RKT", exchangeMic: "XLON", instrumentType: "EQUITY", quantity: 0.99155313, unitPrice: 5400, currency: "GBX", isValid: true, isDraft: false,
-    };
-    const split: ActivityImport = {
-      id: "t212-split-GB00B24CGK77-202402010700", accountId: "inv", activityType: "SPLIT" as ActivityImport["activityType"], date: "2024-02-01T07:00:00.000Z",
-      symbol: "RKT", exchangeMic: "XLON", instrumentType: "EQUITY", amount: 0.96, currency: "GBX", isValid: true, isDraft: false,
-      comment: "Stock split: 0.99155313 → 0.951891 shares",
-    };
-    await importer.importRows([[buy], [split]]);
+    const splitRows = () => wf.rows("inv").filter((r) => r.activityType === "SPLIT");
+    return { wf, rkt, splitRows };
+  }
+  /** Makes Wealthfolio refuse a call that updates `id` (an `errors` entry, nothing stored), while `refuse.on` is true. */
+  function refuseUpdateOf(wf: FakeWealthfolio, id: string) {
+    const refuse = { on: true };
+    const real = wf.ctx.api.activities.saveMany;
+    wf.ctx.api.activities.saveMany = async (req) =>
+      refuse.on && req.updates?.some((u) => u.id === id)
+        ? { created: [], updated: [], deleted: [], createdMappings: [], errors: [{ id, action: "update", message: "Activity error: refused" }] }
+        : real(req);
+    return refuse;
+  }
+
+  it("patches the wrong ratio in place, keeping the row, and Reckitt's quantity comes back", async () => {
+    const { wf, rkt, splitRows } = await oldReckitt();
     expect(rkt()).toBeCloseTo(0.00951891, 8);
+    const idBefore = splitRows()[0]!.id;
+    const importer = new ActivityImporter(wf.ctx);
+
+    const log: string[] = [];
+    expect(await healSplitRatios(wf.ctx, importer, "inv", log)).toBe(1);
+    expect(rkt()).toBeCloseTo(0.951891, 6);
+    // The same row, its amount put right; nothing added, nothing deleted.
+    expect(splitRows()).toMatchObject([{ id: idBefore, amount: 0.96, currency: "GBP", comment: "Stock split: 0.99155313 → 0.951891 shares" }]);
+    expect(splitRows()[0]!.date.toISOString()).toBe("2024-02-01T07:00:00.000Z");
+    expect(log.join("\n")).toContain("Fixed the RKT split of 2024-02-01");
+    // The log says what was stored and what it should have been, not the new amount twice.
+    expect(log.join("\n")).toContain("0.0096 for 0.96");
+    // The check against Trading 212 has to wait for the recalculation.
+    expect(importer.lastWriteAt).not.toBe(0);
+    // Nothing left to fix.
+    expect(await healSplitRatios(wf.ctx, new ActivityImporter(wf.ctx), "inv", [])).toBe(0);
+  });
+
+  it("logs no fix, throws nothing and leaves lastWriteAt alone when Wealthfolio refuses, and the next run repairs it", async () => {
+    const { wf, rkt, splitRows } = await oldReckitt();
+    const refuse = refuseUpdateOf(wf, splitRows()[0]!.id);
+    const importer = new ActivityImporter(wf.ctx);
+
+    const log: string[] = [];
+    expect(await healSplitRatios(wf.ctx, importer, "inv", log)).toBe(0);
+    expect(log.join("\n")).not.toMatch(/Fixed/);
+    expect(log.join("\n")).toMatch(/Could not fix the RKT split of 2024-02-01.*refused/);
+    expect(importer.lastWriteAt).toBe(0);
+    expect(splitRows()).toMatchObject([{ amount: 0.0096 }]);
+    expect(rkt()).toBeCloseTo(0.00951891, 8);
+
+    refuse.on = false;
+    const again: string[] = [];
+    expect(await healSplitRatios(wf.ctx, new ActivityImporter(wf.ctx), "inv", again)).toBe(1);
+    expect(again.join("\n")).toContain("Fixed the RKT split");
+    expect(rkt()).toBeCloseTo(0.951891, 6);
+  });
+
+  it("fixes the splits Wealthfolio accepts and counts only those when it refuses one of them", async () => {
+    const { wf, splitRows } = await oldReckitt([splitRkt("s-a", "2024-02-01T07:00:00.000Z"), splitRkt("s-b", "2024-03-01T07:00:00.000Z")]);
+    refuseUpdateOf(wf, splitRows()[0]!.id);
+    const log: string[] = [];
+    expect(await healSplitRatios(wf.ctx, new ActivityImporter(wf.ctx), "inv", log)).toBe(1);
+    expect(splitRows().map((r) => r.amount)).toEqual([0.0096, 0.96]);
+    expect(log.filter((l) => l.startsWith("Fixed"))).toHaveLength(1);
+    expect(log.filter((l) => l.startsWith("Could not fix"))).toHaveLength(1);
+  });
+
+  it("deletes the wrong row instead when the right split is stored too, and leaves one split and the right holding", async () => {
+    // An earlier version added the right split, and its delete of the wrong one was refused.
+    const { wf, rkt, splitRows } = await oldReckitt();
+    await new ActivityImporter(wf.ctx).importRows([[{ ...splitRkt("t212-split-fix-1"), currency: "GBP", comment: "Stock split: 0.99155313 → 0.951891 shares (fixed)" }]]);
+    expect(splitRows()).toHaveLength(2);
+    const right = splitRows().find((r) => r.amount === 0.96)!;
 
     const log: string[] = [];
     expect(await healSplitRatios(wf.ctx, new ActivityImporter(wf.ctx), "inv", log)).toBe(1);
+    expect(splitRows()).toMatchObject([{ id: right.id, amount: 0.96 }]);
     expect(rkt()).toBeCloseTo(0.951891, 6);
-    expect(wf.rows("inv").filter((r) => r.activityType === "SPLIT")).toMatchObject([{ amount: 0.96, currency: "GBP" }]);
     expect(log.join("\n")).toContain("Fixed the RKT split of 2024-02-01");
+  });
+
+  it("keeps and patches one of several wrong copies of the same split, and deletes the others", async () => {
+    // Patching every copy would apply the split twice (100 shares become 92.16, not 96).
+    const { wf, rkt, splitRows } = await oldReckitt([splitRkt("s-a"), splitRkt("s-b")]);
+    expect(splitRows()).toHaveLength(2);
+
+    const log: string[] = [];
+    await healSplitRatios(wf.ctx, new ActivityImporter(wf.ctx), "inv", log);
+    expect(splitRows()).toMatchObject([{ amount: 0.96 }]);
+    expect(rkt()).toBeCloseTo(0.951891, 6);
     // Nothing left to fix.
     expect(await healSplitRatios(wf.ctx, new ActivityImporter(wf.ctx), "inv", [])).toBe(0);
+  });
+
+  it("treats ratios that differ only in the last digits as one split: one copy is kept, the other deleted", async () => {
+    // 0.9599999952 and 0.96 are the same split (sent in pence; Wealthfolio stored 0.009599999952 and 0.0096).
+    const { wf, rkt, splitRows } = await oldReckitt([splitRkt("s-a"), { ...splitRkt("s-b"), amount: 0.9599999952 }]);
+    expect(splitRows()).toHaveLength(2);
+
+    const log: string[] = [];
+    expect(await healSplitRatios(wf.ctx, new ActivityImporter(wf.ctx), "inv", log)).toBe(1);
+    expect(splitRows()).toHaveLength(1);
+    expect(splitRows()[0]!.amount).toBeCloseTo(0.96, 6);
+    expect(rkt()).toBeCloseTo(0.951891, 6);
+  });
+
+  it("treats them as one split whichever of the two comes first", async () => {
+    const { wf, rkt, splitRows } = await oldReckitt([{ ...splitRkt("s-b"), amount: 0.9599999952 }, splitRkt("s-a")]);
+    expect(await healSplitRatios(wf.ctx, new ActivityImporter(wf.ctx), "inv", [])).toBe(1);
+    expect(splitRows()).toHaveLength(1);
+    expect(rkt()).toBeCloseTo(0.951891, 6);
+  });
+
+  it("keeps two really different splits of one symbol on one day apart, and patches both", async () => {
+    const twenty: ActivityImport = {
+      ...splitRkt("s-twenty"), amount: 20, comment: "Stock split 20:1 (not in the Trading 212 export; found from the position difference)",
+    };
+    const { wf, splitRows } = await oldReckitt([splitRkt("s-a"), twenty]);
+
+    const log: string[] = [];
+    expect(await healSplitRatios(wf.ctx, new ActivityImporter(wf.ctx), "inv", log)).toBe(2);
+    expect(splitRows().map((r) => r.amount ?? 0).sort((a, b) => a - b)).toEqual([0.96, 20]);
+    expect(log.filter((l) => l.startsWith("Fixed"))).toHaveLength(2);
+    expect(log.join("\n")).not.toMatch(/Deleted an extra copy/);
+  });
+
+  it("patches neither near-identical copy when the delete of the extra one is refused", async () => {
+    const { wf, splitRows } = await oldReckitt([splitRkt("s-a"), { ...splitRkt("s-b"), amount: 0.9599999952 }]);
+    const real = wf.ctx.api.activities.saveMany;
+    wf.ctx.api.activities.saveMany = async (req) =>
+      req.deleteIds?.length
+        ? { created: [], updated: [], deleted: [], createdMappings: [], errors: [{ id: req.deleteIds[0], action: "delete", message: "Activity error: refused" }] }
+        : real(req);
+
+    const log: string[] = [];
+    expect(await healSplitRatios(wf.ctx, new ActivityImporter(wf.ctx), "inv", log)).toBe(0);
+    expect(splitRows().map((r) => r.amount)).toEqual([0.0096, 0.009599999952]);
+    expect(log.join("\n")).not.toMatch(/Fixed/);
+  });
+
+  it("says an extra copy was deleted, not fixed, and counts only the patched row", async () => {
+    const { wf, splitRows } = await oldReckitt([splitRkt("s-a"), splitRkt("s-b")]);
+    const log: string[] = [];
+    expect(await healSplitRatios(wf.ctx, new ActivityImporter(wf.ctx), "inv", log)).toBe(1);
+    expect(log.filter((l) => l.startsWith("Fixed"))).toHaveLength(1);
+    expect(log).toContain("Deleted an extra copy of the RKT split of 2024-02-01.");
+    expect(log.filter((l) => l.startsWith("Deleted an extra copy"))).toHaveLength(1);
+    expect(splitRows()).toHaveLength(1);
+  });
+
+  it("does not say Fixed for an extra copy when the patch of the kept row is refused", async () => {
+    const { wf, splitRows } = await oldReckitt([splitRkt("s-a"), splitRkt("s-b")]);
+    refuseUpdateOf(wf, splitRows()[0]!.id);
+    const log: string[] = [];
+    expect(await healSplitRatios(wf.ctx, new ActivityImporter(wf.ctx), "inv", log)).toBe(0);
+    expect(log.join("\n")).not.toMatch(/Fixed/);
+    expect(log).toContain("Deleted an extra copy of the RKT split of 2024-02-01.");
+    expect(log.join("\n")).toMatch(/Could not fix the RKT split of 2024-02-01.*refused/);
+  });
+
+  it("patches neither copy when the delete of the extra one is refused, so it never ends with two right ones", async () => {
+    const { wf, rkt, splitRows } = await oldReckitt([splitRkt("s-a"), splitRkt("s-b")]);
+    const real = wf.ctx.api.activities.saveMany;
+    wf.ctx.api.activities.saveMany = async (req) =>
+      req.deleteIds?.length
+        ? { created: [], updated: [], deleted: [], createdMappings: [], errors: [{ id: req.deleteIds[0], action: "delete", message: "Activity error: refused" }] }
+        : real(req);
+    const importer = new ActivityImporter(wf.ctx);
+
+    const log: string[] = [];
+    expect(await healSplitRatios(wf.ctx, importer, "inv", log)).toBe(0);
+    expect(splitRows().map((r) => r.amount)).toEqual([0.0096, 0.0096]);
+    expect(rkt()).toBeLessThan(0.01);
+    expect(log.join("\n")).not.toMatch(/Fixed/);
+    expect(log.join("\n")).toMatch(/Could not fix the RKT split of 2024-02-01.*refused/);
+    expect(importer.lastWriteAt).toBe(0);
+  });
+
+  it("logs a refused delete of the wrong row, without a fix and without throwing", async () => {
+    const { wf, rkt, splitRows } = await oldReckitt();
+    await new ActivityImporter(wf.ctx).importRows([[{ ...splitRkt("t212-split-fix-1"), currency: "GBP", comment: "Stock split: 0.99155313 → 0.951891 shares (fixed)" }]]);
+    const wrong = splitRows().find((r) => r.amount === 0.0096)!;
+    const real = wf.ctx.api.activities.saveMany;
+    wf.ctx.api.activities.saveMany = async (req) =>
+      req.deleteIds?.includes(wrong.id)
+        ? { created: [], updated: [], deleted: [], createdMappings: [], errors: [{ id: wrong.id, action: "delete", message: "Activity error: refused" }] }
+        : real(req);
+    const importer = new ActivityImporter(wf.ctx);
+
+    const log: string[] = [];
+    expect(await healSplitRatios(wf.ctx, importer, "inv", log)).toBe(0);
+    expect(log.join("\n")).not.toMatch(/Fixed/);
+    expect(log.join("\n")).toMatch(/Could not fix the RKT split of 2024-02-01.*refused/);
+    expect(splitRows()).toHaveLength(2);
+    expect(importer.lastWriteAt).toBe(0);
+    // Patching it instead would have applied the split twice.
+    expect(rkt()).toBeLessThan(0.01);
   });
 });

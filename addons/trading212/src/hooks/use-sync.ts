@@ -4,6 +4,7 @@ import {
   T212_PROVIDER,
   appendStep,
   describeRefused,
+  errText,
   isTrading212Payee,
   linkMovesBetween,
   markLastDone,
@@ -349,7 +350,7 @@ async function fetchCardActivities(
         onNote: (m) => log.push(m),
       });
     } catch (e) {
-      log.push(`Card window ${label}: export failed (${errDetail(e)})`);
+      log.push(`Card window ${label}: export failed (${errText(e)})`);
       complete = false;
       break;
     }
@@ -455,7 +456,7 @@ async function syncCardAccount(
  * (imported before the add-on funded card spending), so its balance and the investing account's
  * cash both match Trading 212. Pairs already there are left out, so this is a no-op once done.
  */
-async function fundExistingCardRows(
+export async function fundExistingCardRows(
   ctx: AddonContext,
   importer: ActivityImporter,
   mainAccountId: string,
@@ -468,6 +469,12 @@ async function fundExistingCardRows(
   const withAccount = (accountId: string, rows: ExistingActivityLike[]) =>
     (rows as (ExistingActivityLike & { id?: string })[]).map((r) => ({ ...r, accountId }));
   const own: [string, string] = [cardAccountId, mainAccountId];
+  // Rows this sync stored sit in the importer's view under the add-on's own ids, which the host does
+  // not know: a delete of them would find nothing. Read both accounts again.
+  if (importer.lastWriteAt !== 0) {
+    await importer.reload(cardAccountId);
+    await importer.reload(mainAccountId);
+  }
   // Refunds 2.6.4 imported again as DEPOSIT beside an older version's CREDIT go first, with any
   // funding pair beyond one per refund.
   const twins = refundTwins(
@@ -476,12 +483,12 @@ async function fundExistingCardRows(
   );
   if (twins.length > 0) {
     try {
-      await ctx.api.activities.saveMany({ deleteIds: twins });
-      importer.forget(cardAccountId, twins);
-      importer.forget(mainAccountId, twins);
-      log.push(`Card refunds: deleted ${twins.length} row${twins.length === 1 ? "" : "s"} 2.6.4 had imported a second time (a refund an older version stored as CREDIT, and its funding).`);
+      // One call, and what Wealthfolio says it deleted is what is forgotten and logged: it also
+      // deletes the other leg of a linked pair, and refuses (throws here) rather than half-deleting.
+      const deleted = await importer.deleteRows(twins);
+      log.push(`Card refunds: deleted ${deleted} row${deleted === 1 ? "" : "s"} 2.6.4 had imported a second time (a refund an older version stored as CREDIT, and its funding).`);
     } catch (e) {
-      log.push(`Card refunds: could not delete ${twins.length} refund rows imported twice (${errDetail(e)}).`);
+      log.push(`Card refunds: could not delete ${twins.length} refund rows imported twice (${errText(e)}).`);
     }
   }
   let legs = [
@@ -498,19 +505,17 @@ async function fundExistingCardRows(
       }
       orphans = orphanFundingLegs(legs, own);
     } catch (e) {
-      log.push(`Card funding: could not check other accounts for funding transfers (${errDetail(e)}); nothing deleted.`);
+      log.push(`Card funding: could not check other accounts for funding transfers (${errText(e)}); nothing deleted.`);
       orphans = [];
     }
   }
   const ids = orphans.map((o) => o.id).filter((id): id is string => !!id);
   if (ids.length > 0) {
     try {
-      for (let i = 0; i < ids.length; i += 100) await ctx.api.activities.saveMany({ deleteIds: ids.slice(i, i + 100) });
-      importer.forget(cardAccountId, ids);
-      importer.forget(mainAccountId, ids);
-      log.push(`Card funding: deleted ${ids.length} funding transfer${ids.length === 1 ? "" : "s"} whose other half was gone; their card rows are funded again.`);
+      const deleted = await importer.deleteRows(ids);
+      log.push(`Card funding: deleted ${deleted} funding transfer${deleted === 1 ? "" : "s"} whose other half was gone; their card rows are funded again.`);
     } catch (e) {
-      log.push(`Card funding: could not delete ${ids.length} orphaned funding transfers (${errDetail(e)}).`);
+      log.push(`Card funding: could not delete ${ids.length} orphaned funding transfers (${errText(e)}).`);
     }
   }
   const units = fundingForExisting(
@@ -601,7 +606,7 @@ async function syncHoldings(
     try {
       for (const ins of await client.getInstruments()) instrumentMeta.set(ins.ticker, ins);
     } catch (e) {
-      log.push(`Instrument metadata unavailable (${errDetail(e)}) — resolving from ticker only.`);
+      log.push(`Instrument metadata unavailable (${errText(e)}) — resolving from ticker only.`);
     }
   }
 
@@ -722,7 +727,7 @@ async function syncOne(
       } catch (e) {
         // Leave the connection on its old mode so the user can retry (or switch back) knowingly.
         const message =
-          `Could not switch to ${liveMode} mode: deleting the ${current} data failed (${errDetail(e)}). ` +
+          `Could not switch to ${liveMode} mode: deleting the ${current} data failed (${errText(e)}). ` +
           "Nothing was re-synced; try again, or switch the account back in Wealthfolio.";
         log.push(message);
         return { ...base, imported: 0, duplicates: 0, unresolved: 0, finishedAt: new Date().toISOString(), error: message };
@@ -782,7 +787,9 @@ async function syncOne(
     await healSplitRatios(ctx, importer, accountId, log);
     // Trades priced in pence before 2.6.5 kept a rate per penny: put their rate right.
     if (account?.currency) {
-      await healPennyRates(ctx, (await importer.existingIn(accountId)) as StoredTrade[], accountId, account.currency, log);
+      const fixed = await healPennyRates(ctx, (await importer.existingIn(accountId)) as StoredTrade[], accountId, account.currency, log);
+      // Fixed rates set off a recalculation: the check against Trading 212 has to wait for it.
+      if (fixed > 0) importer.lastWriteAt = Date.now();
     }
     const { lastSync: since, backfillCheckpoint, backfillStartedAt } = await getSyncState(ctx, conn.id);
     const syncStartedAt = new Date().toISOString();
@@ -853,7 +860,7 @@ async function syncOne(
       try {
         await resolvePositions(await client.getPositions(), resolver);
       } catch (e) {
-        log.push(`Could not read the positions before the backfill (${errDetail(e)}); resolving from the export alone.`);
+        log.push(`Could not read the positions before the backfill (${errText(e)}); resolving from the export alone.`);
       }
       // ── CSV backfill (full history) ──────────────────────────────────────
       // Trading 212 caps each export at ~1 year, so request (or reuse) one-year
@@ -917,7 +924,7 @@ async function syncOne(
             onNote: (m) => log.push(m),
           });
         } catch (e) {
-          log.push(`Window ${windowLabel}: export failed (${errDetail(e)})`);
+          log.push(`Window ${windowLabel}: export failed (${errText(e)})`);
           // Only fall back to JSON if no history has been retrieved at all. A
           // mid-backfill failure keeps the checkpoint so a re-run resumes here.
           if (w === 0 && !backfillCheckpoint) exportFailed = true;
@@ -1136,7 +1143,7 @@ async function syncOne(
         await setVerification(ctx, conn.id, verification);
         log.push(...verificationLines(verification));
       } catch (e) {
-        log.push(`Could not compare with Trading 212's positions and cash: ${errDetail(e)}`);
+        log.push(`Could not compare with Trading 212's positions and cash: ${errText(e)}`);
       }
     }
 
@@ -1306,17 +1313,6 @@ function logRejected(log: string[], rejected: RejectedRow[]): void {
   const MAX = 200;
   for (const r of rejected.slice(0, MAX)) log.push(describeRejected(r));
   if (rejected.length > MAX) log.push(`…and ${rejected.length - MAX} more rows not imported.`);
-}
-
-/** Extracts a readable message from a thrown value (Error, string, or object). */
-function errDetail(e: unknown): string {
-  if (e instanceof Error) return e.message;
-  if (typeof e === "string") return e;
-  try {
-    return JSON.stringify(e);
-  } catch {
-    return String(e);
-  }
 }
 
 /**

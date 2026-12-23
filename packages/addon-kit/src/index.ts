@@ -17,6 +17,7 @@ export {
 export { pendingRows, recordRefused } from "./refused-import";
 export {
   describeUnsaved,
+  errText,
   importStoredRows,
   readImportResult,
   reasonOf,

@@ -4,7 +4,7 @@ import type {
   ActivityImport,
   ActivityUpdate,
 } from "@wealthfolio/addon-sdk";
-import { describeUnsaved } from "./host-import";
+import { describeUnsaved, errText } from "./host-import";
 
 /**
  * Saving updates one call at a time, on Wealthfolio's `activities.saveMany`.
@@ -115,14 +115,4 @@ export function unsavedUpdatesNote(unsaved: UnsavedUpdate[]): string | undefined
     `when next read: ${describeUnsaved({ activity, reason: first.reason })}` +
     (n > 1 ? ` (and ${n - 1} more)` : "")
   );
-}
-
-function errText(e: unknown): string {
-  if (e instanceof Error) return e.message;
-  if (typeof e === "string") return e;
-  try {
-    return JSON.stringify(e);
-  } catch {
-    return String(e);
-  }
 }

@@ -1,5 +1,5 @@
 import type { ActivityImport, AddonContext, ImportActivitiesResult } from "@wealthfolio/addon-sdk";
-import { contentKey, reasonOf, selectNewActivities, type ExistingActivityLike, type RefusedUnit } from "@wf-addons/kit";
+import { contentKey, errText, reasonOf, selectNewActivities, type ExistingActivityLike, type RefusedUnit } from "@wf-addons/kit";
 
 /**
  * Rows per checkImport/import call. Wealthfolio has no row cap for add-on imports (the web
@@ -445,16 +445,6 @@ function chunked(units: ImportUnit[], size: number): ImportUnit[][] {
 function halves<T>(xs: T[]): [T[], T[]] {
   const mid = Math.ceil(xs.length / 2);
   return [xs.slice(0, mid), xs.slice(mid)];
-}
-
-function errText(e: unknown): string {
-  if (e instanceof Error) return e.message;
-  if (typeof e === "string") return e;
-  try {
-    return JSON.stringify(e);
-  } catch {
-    return String(e);
-  }
 }
 
 /** One log line for a row Wealthfolio did not import: type, date, asset and reason. */

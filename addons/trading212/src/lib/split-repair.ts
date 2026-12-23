@@ -518,7 +518,6 @@ export async function healSplitRatios(
   type Bad = (typeof bad)[number];
   const what = (b: Bad) =>
     `${b.row.assetSymbol} split of ${day(b.row.date)}: Wealthfolio stored a ratio of ${fmt(num(b.row.amount))} for ${fmt(b.ratio)} (it was sent in pence)`;
-  const near = (a: number, b: number) => Math.abs(a - b) <= 1e-3 * b;
   const heldRight = (b: Bad) =>
     rows.some(
       (r) =>
@@ -526,7 +525,7 @@ export async function healSplitRatios(
         String(r.activityType) === "SPLIT" &&
         r.assetSymbol === b.row.assetSymbol &&
         day(r.date) === day(b.row.date) &&
-        near(num(r.amount), b.ratio),
+        Math.abs(num(r.amount) - b.ratio) <= 1e-3 * b.ratio,
     );
   const fixedOne = (b: Bad) => log.push(`Fixed the ${what(b)}.`);
   const failed = (b: Bad, reason: string) => log.push(`Could not fix the ${what(b)}: ${reason}.`);
@@ -545,7 +544,7 @@ export async function healSplitRatios(
     }
   }
 
-  const toPatch = bad.filter((b) => !heldRight(b));
+  const toPatch = bad.filter((b) => !duplicates.includes(b));
   const { saved, unsaved } = await saveUpdates(
     (req) => ctx.api.activities.saveMany(req),
     toPatch.map((b) => ({

@@ -4,6 +4,7 @@ import {
   T212_PROVIDER,
   appendStep,
   describeRefused,
+  errText,
   isTrading212Payee,
   linkMovesBetween,
   markLastDone,
@@ -349,7 +350,7 @@ async function fetchCardActivities(
         onNote: (m) => log.push(m),
       });
     } catch (e) {
-      log.push(`Card window ${label}: export failed (${errDetail(e)})`);
+      log.push(`Card window ${label}: export failed (${errText(e)})`);
       complete = false;
       break;
     }
@@ -487,7 +488,7 @@ export async function fundExistingCardRows(
       const deleted = await importer.deleteRows(twins);
       log.push(`Card refunds: deleted ${deleted} row${deleted === 1 ? "" : "s"} 2.6.4 had imported a second time (a refund an older version stored as CREDIT, and its funding).`);
     } catch (e) {
-      log.push(`Card refunds: could not delete ${twins.length} refund rows imported twice (${errDetail(e)}).`);
+      log.push(`Card refunds: could not delete ${twins.length} refund rows imported twice (${errText(e)}).`);
     }
   }
   let legs = [
@@ -504,7 +505,7 @@ export async function fundExistingCardRows(
       }
       orphans = orphanFundingLegs(legs, own);
     } catch (e) {
-      log.push(`Card funding: could not check other accounts for funding transfers (${errDetail(e)}); nothing deleted.`);
+      log.push(`Card funding: could not check other accounts for funding transfers (${errText(e)}); nothing deleted.`);
       orphans = [];
     }
   }
@@ -514,7 +515,7 @@ export async function fundExistingCardRows(
       const deleted = await importer.deleteRows(ids);
       log.push(`Card funding: deleted ${deleted} funding transfer${deleted === 1 ? "" : "s"} whose other half was gone; their card rows are funded again.`);
     } catch (e) {
-      log.push(`Card funding: could not delete ${ids.length} orphaned funding transfers (${errDetail(e)}).`);
+      log.push(`Card funding: could not delete ${ids.length} orphaned funding transfers (${errText(e)}).`);
     }
   }
   const units = fundingForExisting(
@@ -605,7 +606,7 @@ async function syncHoldings(
     try {
       for (const ins of await client.getInstruments()) instrumentMeta.set(ins.ticker, ins);
     } catch (e) {
-      log.push(`Instrument metadata unavailable (${errDetail(e)}) — resolving from ticker only.`);
+      log.push(`Instrument metadata unavailable (${errText(e)}) — resolving from ticker only.`);
     }
   }
 
@@ -726,7 +727,7 @@ async function syncOne(
       } catch (e) {
         // Leave the connection on its old mode so the user can retry (or switch back) knowingly.
         const message =
-          `Could not switch to ${liveMode} mode: deleting the ${current} data failed (${errDetail(e)}). ` +
+          `Could not switch to ${liveMode} mode: deleting the ${current} data failed (${errText(e)}). ` +
           "Nothing was re-synced; try again, or switch the account back in Wealthfolio.";
         log.push(message);
         return { ...base, imported: 0, duplicates: 0, unresolved: 0, finishedAt: new Date().toISOString(), error: message };
@@ -857,7 +858,7 @@ async function syncOne(
       try {
         await resolvePositions(await client.getPositions(), resolver);
       } catch (e) {
-        log.push(`Could not read the positions before the backfill (${errDetail(e)}); resolving from the export alone.`);
+        log.push(`Could not read the positions before the backfill (${errText(e)}); resolving from the export alone.`);
       }
       // ── CSV backfill (full history) ──────────────────────────────────────
       // Trading 212 caps each export at ~1 year, so request (or reuse) one-year
@@ -921,7 +922,7 @@ async function syncOne(
             onNote: (m) => log.push(m),
           });
         } catch (e) {
-          log.push(`Window ${windowLabel}: export failed (${errDetail(e)})`);
+          log.push(`Window ${windowLabel}: export failed (${errText(e)})`);
           // Only fall back to JSON if no history has been retrieved at all. A
           // mid-backfill failure keeps the checkpoint so a re-run resumes here.
           if (w === 0 && !backfillCheckpoint) exportFailed = true;
@@ -1140,7 +1141,7 @@ async function syncOne(
         await setVerification(ctx, conn.id, verification);
         log.push(...verificationLines(verification));
       } catch (e) {
-        log.push(`Could not compare with Trading 212's positions and cash: ${errDetail(e)}`);
+        log.push(`Could not compare with Trading 212's positions and cash: ${errText(e)}`);
       }
     }
 
@@ -1310,17 +1311,6 @@ function logRejected(log: string[], rejected: RejectedRow[]): void {
   const MAX = 200;
   for (const r of rejected.slice(0, MAX)) log.push(describeRejected(r));
   if (rejected.length > MAX) log.push(`…and ${rejected.length - MAX} more rows not imported.`);
-}
-
-/** Extracts a readable message from a thrown value (Error, string, or object). */
-function errDetail(e: unknown): string {
-  if (e instanceof Error) return e.message;
-  if (typeof e === "string") return e;
-  try {
-    return JSON.stringify(e);
-  } catch {
-    return String(e);
-  }
 }
 
 /**

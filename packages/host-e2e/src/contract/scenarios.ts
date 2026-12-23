@@ -1,11 +1,12 @@
 // Browser-safe (no Node imports): the contract add-on bundles this for the real host's sandbox.
 import type { ActivityImport, AddonContext } from "@wealthfolio/addon-sdk";
-// By path: the kit exports no entry that carries only this, and its index pulls in React.
+// By path: the kit exports no entry that carries only this.
 import { syncSpendingRules, type SpendingRuleSpec } from "../../../addon-kit/src/spending";
 // Payslips' own code, by path, as it is: the scenario checks what that add-on does on the real host.
 import type { Payslip } from "../../../../addons/payslips/src/lib/model";
 import { recordPayroll } from "../../../../addons/payslips/src/lib/payroll";
 import type { SalaryMatch } from "../../../../addons/payslips/src/lib/salary-match";
+import { taxYearOf } from "../../../../addons/payslips/src/lib/tax-year";
 import { daysBeforeToday, toNumber, utcDay } from "./normalise";
 
 type Api = AddonContext["api"];
@@ -182,10 +183,9 @@ const retype = (
  * recorded rows and leaves the net pay, so the same bank deposit still matches.
  */
 function payslipOf(payDate: string, tax: number, ni: number): Payslip {
-  const year = Number(payDate.slice(0, 4));
   return {
     payDate,
-    taxYear: Number(payDate.slice(5, 7)) < 4 ? year - 1 : year,
+    taxYear: taxYearOf(payDate),
     period: 1,
     taxCode: "1257L",
     payments: [{ description: "Salary", amount: 3000 }],

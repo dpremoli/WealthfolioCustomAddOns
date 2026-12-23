@@ -210,11 +210,14 @@ const REASON =
  */
 const SLOW_MODULES_MS = 30_000;
 /**
- * Measured: 100 rows too many, all card spending. A second card account holds the 25 spends again with 50 funding
- * transfers in, and Invest holds each of the 25 transfers out twice. The 50 duplicate keys are those transfers
- * (25 out on Invest, 25 in on the second card account). Trades, deposits, dividends and interest are stored once.
+ * Measured: 50 rows too many, all card spending. A second card account holds the 25 spends again, each with
+ * its funding transfer in (25 + 25 rows). Invest holds its 25 transfers out once and nothing is stored twice
+ * in one account, so there are no duplicate keys. (It used to be 100 rows too many, with 50 duplicate keys: the
+ * card funding step deleted ids this sync's own rows carry in the importer's view, which the host does not
+ * know, so the delete did nothing, was logged as done, and the spends were funded twice. The step now reads
+ * the accounts again first, and a refused delete is an error.)
  */
-const WRONG = { rows: 209, duplicateKeys: 50 };
+const WRONG = { rows: 159, duplicateKeys: 0 };
 const RIGHT = { rows: ONE_SYNC, duplicateKeys: 0 };
 
 /**

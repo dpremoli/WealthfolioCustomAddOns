@@ -1,5 +1,5 @@
 import type { ActivityImport, AddonContext } from "@wealthfolio/addon-sdk";
-import { majorCurrency, type ExistingActivityLike } from "@wf-addons/kit";
+import { majorCurrency, saveUpdates, type ExistingActivityLike } from "@wf-addons/kit";
 import { snapRatio } from "./corporate-actions";
 import type { ActivityImporter } from "./importer";
 import { KNOWN_SPLITS, type KnownSplit } from "./known-splits";
@@ -499,8 +499,12 @@ export function minorUnitSplits(rows: StoredSplit[]): { row: StoredSplit; ratio:
 
 /**
  * Puts right the splits Wealthfolio stored at a hundredth of their ratio (see
- * {@link minorUnitSplits}): imports each again with the right ratio, in the major currency, and
- * deletes the wrong row once the new one is stored. Returns how many were fixed.
+ * {@link minorUnitSplits}): patches each wrong row's `amount` in place (same id, currency, date and
+ * comment), so the account never holds both a wrong and a right one. When the account already holds
+ * the right split too (an earlier version added it, and its delete of the wrong row was refused),
+ * the wrong row is deleted instead: patching it would apply the split twice. A row Wealthfolio
+ * refuses is logged as not fixed, with its reason, and tried again at the next sync. Returns how
+ * many were fixed.
  */
 export async function healSplitRatios(
   ctx: AddonContext,
@@ -508,34 +512,60 @@ export async function healSplitRatios(
   accountId: string,
   log: string[],
 ): Promise<number> {
-  const bad = minorUnitSplits((await importer.existingIn(accountId)) as StoredSplit[]).filter((b) => b.row.id);
+  const rows = (await importer.existingIn(accountId)) as StoredSplit[];
+  const bad = minorUnitSplits(rows).filter((b) => b.row.id);
   if (bad.length === 0) return 0;
-  const idOf = (b: (typeof bad)[number]) => `t212-split-fix-${b.row.id}`;
-  const units: ActivityImport[][] = bad.map((b) => [
-    {
-      id: idOf(b),
+  type Bad = (typeof bad)[number];
+  const what = (b: Bad) =>
+    `${b.row.assetSymbol} split of ${day(b.row.date)}: Wealthfolio stored a ratio of ${fmt(num(b.row.amount))} for ${fmt(b.ratio)} (it was sent in pence)`;
+  const near = (a: number, b: number) => Math.abs(a - b) <= 1e-3 * b;
+  const heldRight = (b: Bad) =>
+    rows.some(
+      (r) =>
+        r !== b.row &&
+        String(r.activityType) === "SPLIT" &&
+        r.assetSymbol === b.row.assetSymbol &&
+        day(r.date) === day(b.row.date) &&
+        near(num(r.amount), b.ratio),
+    );
+  const fixedOne = (b: Bad) => log.push(`Fixed the ${what(b)}.`);
+  const failed = (b: Bad, reason: string) => log.push(`Could not fix the ${what(b)}: ${reason}.`);
+  let fixed = 0;
+
+  const duplicates = bad.filter(heldRight);
+  if (duplicates.length > 0) {
+    try {
+      await importer.deleteRows(duplicates.map((b) => b.row.id as string));
+      for (const b of duplicates) {
+        fixedOne(b);
+        fixed++;
+      }
+    } catch (e) {
+      for (const b of duplicates) failed(b, e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  const toPatch = bad.filter((b) => !heldRight(b));
+  const { saved, unsaved } = await saveUpdates(
+    (req) => ctx.api.activities.saveMany(req),
+    toPatch.map((b) => ({
+      id: b.row.id as string,
       accountId,
-      activityType: "SPLIT" as ActivityImport["activityType"],
-      date: b.row.date instanceof Date ? b.row.date.toISOString() : String(b.row.date),
-      ...importAssetFields({ symbol: b.row.assetSymbol ?? "", exchangeMic: b.row.exchangeMic }),
+      activityType: "SPLIT",
+      activityDate: b.row.date instanceof Date ? b.row.date.toISOString() : String(b.row.date),
       amount: b.ratio,
       currency: majorCurrency(b.row.currency || "GBP"),
-      isValid: true,
-      isDraft: false,
-      comment: b.row.comment ?? undefined,
-    },
-  ]);
-  const out = await importer.importRows(units);
-  const stored = new Set(out.accounted);
-  const wrong = bad.filter((b) => stored.has(idOf(b))).map((b) => b.row.id as string);
-  if (wrong.length > 0) {
-    await ctx.api.activities.saveMany({ deleteIds: wrong });
-    importer.forget(accountId, wrong);
+      comment: b.row.comment ?? null,
+    })),
+  );
+  for (const b of toPatch) {
+    if (!saved.has(b.row.id as string)) continue;
+    b.row.amount = b.ratio;
+    fixedOne(b);
+    fixed++;
   }
-  for (const b of bad) {
-    const what = `${b.row.assetSymbol} split of ${day(b.row.date)}: Wealthfolio stored a ratio of ${fmt(num(b.row.amount))} for ${fmt(b.ratio)} (it was sent in pence)`;
-    log.push(stored.has(idOf(b)) ? `Fixed the ${what}.` : `Could not fix the ${what}.`);
-  }
-  for (const r of out.rejected) log.push(`Split not fixed: ${r.reason}`);
-  return wrong.length;
+  for (const u of unsaved) failed(toPatch.find((b) => b.row.id === u.update.id)!, u.reason);
+  // Whatever was stored sets off a recalculation: the check against Trading 212 has to wait for it.
+  if (fixed > 0) importer.lastWriteAt = Date.now();
+  return fixed;
 }

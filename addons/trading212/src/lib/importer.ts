@@ -128,6 +128,26 @@ export class ActivityImporter {
     if (rows) this.existing.set(accountId, rows.filter((r) => !gone.has((r as { id?: string }).id ?? "")));
   }
 
+  /**
+   * Deletes rows in ONE call (never chunked: the two legs of a linked pair must not fall into
+   * different calls). Wealthfolio deletes the other leg of a linked pair too, so what it answers in
+   * `deleted` is forgotten, in every account read so far. Throws, forgetting nothing, when it refuses
+   * (`errors`), deletes nothing, or the call fails. Returns how many rows it deleted.
+   */
+  async deleteRows(ids: string[]): Promise<number> {
+    if (ids.length === 0) return 0;
+    const res = await this.ctx.api.activities.saveMany({ deleteIds: ids });
+    const errors = res?.errors ?? [];
+    if (errors.length > 0) {
+      throw new Error(`Wealthfolio did not delete the rows: ${errors[0]!.message}${errors.length > 1 ? ` (and ${errors.length - 1} more)` : ""}`);
+    }
+    const gone = (res?.deleted ?? []).map((r) => r.id).filter((id): id is string => !!id);
+    // No error and nothing deleted is no success either.
+    if (gone.length === 0) throw new Error("Wealthfolio answered without deleting any of the rows");
+    for (const accountId of this.existing.keys()) this.forget(accountId, gone);
+    return gone.length;
+  }
+
   // Not named `import`: the host rewrites every dynamic `import(` its lexer reports in the
   // bundle, and es-module-lexer reports a class method of that name as one (see
   // tooling/check-bundle.mjs).

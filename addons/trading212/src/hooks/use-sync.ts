@@ -455,7 +455,7 @@ async function syncCardAccount(
  * (imported before the add-on funded card spending), so its balance and the investing account's
  * cash both match Trading 212. Pairs already there are left out, so this is a no-op once done.
  */
-async function fundExistingCardRows(
+export async function fundExistingCardRows(
   ctx: AddonContext,
   importer: ActivityImporter,
   mainAccountId: string,
@@ -468,6 +468,12 @@ async function fundExistingCardRows(
   const withAccount = (accountId: string, rows: ExistingActivityLike[]) =>
     (rows as (ExistingActivityLike & { id?: string })[]).map((r) => ({ ...r, accountId }));
   const own: [string, string] = [cardAccountId, mainAccountId];
+  // Rows this sync stored sit in the importer's view under the add-on's own ids, which the host does
+  // not know: a delete of them would find nothing. Read both accounts again.
+  if (importer.lastWriteAt !== 0) {
+    await importer.reload(cardAccountId);
+    await importer.reload(mainAccountId);
+  }
   // Refunds 2.6.4 imported again as DEPOSIT beside an older version's CREDIT go first, with any
   // funding pair beyond one per refund.
   const twins = refundTwins(
@@ -476,10 +482,10 @@ async function fundExistingCardRows(
   );
   if (twins.length > 0) {
     try {
-      await ctx.api.activities.saveMany({ deleteIds: twins });
-      importer.forget(cardAccountId, twins);
-      importer.forget(mainAccountId, twins);
-      log.push(`Card refunds: deleted ${twins.length} row${twins.length === 1 ? "" : "s"} 2.6.4 had imported a second time (a refund an older version stored as CREDIT, and its funding).`);
+      // One call, and what Wealthfolio says it deleted is what is forgotten and logged: it also
+      // deletes the other leg of a linked pair, and refuses (throws here) rather than half-deleting.
+      const deleted = await importer.deleteRows(twins);
+      log.push(`Card refunds: deleted ${deleted} row${deleted === 1 ? "" : "s"} 2.6.4 had imported a second time (a refund an older version stored as CREDIT, and its funding).`);
     } catch (e) {
       log.push(`Card refunds: could not delete ${twins.length} refund rows imported twice (${errDetail(e)}).`);
     }
@@ -505,10 +511,8 @@ async function fundExistingCardRows(
   const ids = orphans.map((o) => o.id).filter((id): id is string => !!id);
   if (ids.length > 0) {
     try {
-      for (let i = 0; i < ids.length; i += 100) await ctx.api.activities.saveMany({ deleteIds: ids.slice(i, i + 100) });
-      importer.forget(cardAccountId, ids);
-      importer.forget(mainAccountId, ids);
-      log.push(`Card funding: deleted ${ids.length} funding transfer${ids.length === 1 ? "" : "s"} whose other half was gone; their card rows are funded again.`);
+      const deleted = await importer.deleteRows(ids);
+      log.push(`Card funding: deleted ${deleted} funding transfer${deleted === 1 ? "" : "s"} whose other half was gone; their card rows are funded again.`);
     } catch (e) {
       log.push(`Card funding: could not delete ${ids.length} orphaned funding transfers (${errDetail(e)}).`);
     }

@@ -48,6 +48,11 @@ Sandbox rules that bite:
   (`minorUnit`/`majorCurrency`), a `SPLIT` (ratio in `amount`) and a trade (price ÷ 100, rate per
   pound) alike.
 
+UI: read `DESIGN.md` before changing a page (and `PRODUCT.md` for who it is for). Add-ons ship no CSS,
+so a class missing from Wealthfolio's stylesheet silently does nothing; `tooling/check-classes.mjs`
+catches the known ones. The `/impeccable` skill is in `.claude/skills/impeccable`, installed without
+its edit hook; update it with `npx impeccable update`.
+
 Releasing: `pnpm bump <addon> <patch|minor|major>` and merge to main — `release.yml` publishes
 every add-on whose `<addon>-v<version>` tag is missing (see `tooling/release-plan.mjs`). Bump in
 the same PR as any user-facing add-on change you want shipped.

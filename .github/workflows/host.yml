@@ -3,8 +3,9 @@ name: Host
 # The add-ons' host calls on a real, throwaway Wealthfolio (Docker) and a real browser.
 # - Pull request: the image pinned in packages/host-e2e/src/host-image.ts.
 # - Weekly: the newest image (`latest`), so a host change shows before the pinned version moves.
-# - By hand: any version x.y.z. 3.11.0 is the minimum the manifests declare; two contract scenarios,
-#   `linked-type-change` and `update-unknown-id`, are known to fail there.
+# - By hand: any version x.y.z. 3.11.0 is the minimum the manifests declare; four contract scenarios are
+#   known to fail there: `linked-type-change`, `unlink-then-delete`, `update-unknown-id` and
+#   `save-many-is-atomic` (it throws where 3.14.0 returns an entry in `errors`).
 # Not called by release.yml: the pull request ran it. Never pull_request_target: a pull request from a
 # fork runs its own code here, with a read-only token and no secrets.
 on:
@@ -37,7 +38,9 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @wf-addons/host-e2e exec playwright install --with-deps --only-shell chromium
+      # Not --with-deps: the runner has the libraries, and apt once hung on a mirror until the job's limit.
+      - run: pnpm --filter @wf-addons/host-e2e exec playwright install --only-shell chromium
+        timeout-minutes: 3
       # Pulls the image first, then bundles, then runs the tests.
       - run: pnpm test:host
       - uses: actions/upload-artifact@v4

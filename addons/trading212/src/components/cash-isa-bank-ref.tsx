@@ -1,8 +1,8 @@
 import type { AddonContext } from "@wealthfolio/addon-sdk";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlertFeedback, Button, Input, Label } from "@wealthfolio/ui";
-import { Notice, StatusMessage } from "@wf-addons/kit/ui";
-import { useState, type FormEvent } from "react";
+import { FieldGroup, Notice, StatusMessage } from "@wf-addons/kit/ui";
+import { useState } from "react";
 import { CASH_ISA_QUERY_KEY, useCashIsa } from "../hooks/use-cash-isa";
 import { setCashIsaRefs, syncCashIsaFromBank } from "../lib/cash-isa";
 import { bankRefNote, describeMove, parseRefs } from "../lib/cash-isa-refs";
@@ -19,8 +19,10 @@ export function CashIsaBankRef({ ctx }: { ctx: AddonContext }) {
   const saved = cashIsa.refs.join(", ");
   const value = draft ?? saved;
 
-  async function save(e: FormEvent) {
-    e.preventDefault();
+  const canSave = !isSaving && value.trim() !== saved;
+
+  async function save() {
+    if (!canSave) return;
     const { refs, invalid } = parseRefs(value);
     if (invalid.length > 0) {
       setMessage({ variant: "error", text: `Not a bank reference: ${invalid.join(", ")}. Enter the number only.` });
@@ -47,7 +49,7 @@ export function CashIsaBankRef({ ctx }: { ctx: AddonContext }) {
 
   return (
     <div className="space-y-3">
-      <form onSubmit={save} className="space-y-1.5">
+      <FieldGroup onSubmit={() => void save()} className="space-y-1.5">
         <Label htmlFor="t212-cash-isa-ref">Bank reference (optional)</Label>
         <div className="flex gap-2">
           <Input
@@ -58,7 +60,7 @@ export function CashIsaBankRef({ ctx }: { ctx: AddonContext }) {
             value={value}
             onChange={(e) => setDraft(e.target.value)}
           />
-          <Button type="submit" variant="outline" disabled={isSaving || value.trim() === saved}>
+          <Button variant="outline" onClick={() => void save()} disabled={!canSave}>
             {isSaving ? "Saving…" : "Save"}
           </Button>
         </div>
@@ -67,7 +69,7 @@ export function CashIsaBankRef({ ctx }: { ctx: AddonContext }) {
           then added here and counted as savings, not spending, without waiting for the next CSV. The
           CSV still has the last word: if it shows a different amount, the added row is removed.
         </p>
-      </form>
+      </FieldGroup>
       {message?.variant === "success" && <StatusMessage tone="success">{message.text}</StatusMessage>}
       {message?.variant === "error" && (
         <AlertFeedback variant="error" title="Bank reference">

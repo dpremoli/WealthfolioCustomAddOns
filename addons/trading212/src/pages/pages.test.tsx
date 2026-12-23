@@ -266,11 +266,12 @@ describe("pages (smoke)", () => {
     expect(screen.getByText(/£1,000\.00 on 14 Jul 2026/)).toBeTruthy();
 
     fireEvent.change(input, { target: { value: "Ref" } });
-    fireEvent.submit(input.form!);
+    fireEvent.keyDown(input, { key: "Enter" });
     expect(await screen.findByText(/Not a bank reference: Ref/)).toBeTruthy();
 
     fireEvent.change(input, { target: { value: "12345678" } });
-    fireEvent.submit(input.form!);
+    expect(input.form).toBeNull(); // the host's frame blocks forms
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(JSON.parse(storage.get("t212_cash_isa")!).refs).toEqual(["12345678"]));
     expect(await screen.findByText(/Saved\. No new transfers to add/)).toBeTruthy();
   });

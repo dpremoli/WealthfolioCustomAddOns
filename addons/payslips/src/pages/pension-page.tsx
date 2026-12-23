@@ -18,7 +18,7 @@ import {
   TableRow,
 } from "@wealthfolio/ui";
 import type { AddonPageProps } from "@wf-addons/kit";
-import { PageShell } from "@wf-addons/kit/ui";
+import { FieldGroup, PageShell } from "@wf-addons/kit/ui";
 import { useState } from "react";
 import { PayslipsNav } from "../components/nav";
 import { QUERY_ROOT, usePayslipData } from "../hooks/use-payslip-data";
@@ -211,13 +211,7 @@ export default function PensionPage({ ctx }: AddonPageProps) {
             </Table>
           )}
 
-          <form
-            className="grid gap-3 sm:grid-cols-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              submit();
-            }}
-          >
+          <FieldGroup className="grid gap-3 sm:grid-cols-2" onSubmit={submit}>
             <Field id="st-date" label="Statement date" type="date" value={form.date} onChange={set("date")} />
             <Field id="st-db" label="DB annual pension (£)" value={form.dbPension} onChange={set("dbPension")} />
             <Field id="st-lump" label="DB lump sum (£)" value={form.dbLumpSum} onChange={set("dbLumpSum")} />
@@ -229,12 +223,12 @@ export default function PensionPage({ ctx }: AddonPageProps) {
               onChange={set("employerContribution")}
             />
             <div className="flex items-end">
-              <Button type="submit" disabled={add.isPending}>
+              <Button onClick={submit} disabled={add.isPending}>
                 <Icons.Plus size={16} className="me-1" />
                 Add statement
               </Button>
             </div>
-          </form>
+          </FieldGroup>
           {(formError || add.error) && (
             <AlertFeedback variant="error">{formError ?? (add.error as Error).message}</AlertFeedback>
           )}

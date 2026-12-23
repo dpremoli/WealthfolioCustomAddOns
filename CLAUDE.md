@@ -15,6 +15,9 @@ Sandbox rules that bite:
   redirects, 2 MB response cap, `Authorization` only via `auth.secretKey`
   (needs the `secrets` → `use` permission).
 - Settings/sync state → `ctx.api.storage`; credentials → `ctx.api.secrets`.
+- No `<form>` and no `type="submit"`: the frame is sandboxed without `allow-forms`, so the browser drops
+  the submit before `onSubmit` runs and the button does nothing (jsdom tests pass all the same). Use the
+  kit's `FieldGroup` and the button's `onClick`; `pnpm check:rules` fails on a form.
 - Routes: kit `registerPages` (host-managed `component`), ids must match `contributes.routes`.
 - Never name a class method `import` (`async import(…) {}`): the host's loader runs es-module-lexer
   (pinned in the catalog to the host's version) over the bundle and rewrites what it reports as a

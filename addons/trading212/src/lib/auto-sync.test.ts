@@ -44,6 +44,8 @@ describe("startAutoSync scheduler", () => {
     autoSync?: boolean;
     connections: { id: string; needsCredentials?: boolean }[];
     lastSyncByConn: Record<string, string | null>;
+    /** Awaited at the start of every storage read, to hold ticks at chosen points. */
+    beforeGet?: (key: string) => Promise<void> | void;
   }) {
     const storage = new Map<string, string>([
       ["t212_settings", JSON.stringify({ env: "demo", autoSync: opts.autoSync })],
@@ -55,14 +57,17 @@ describe("startAutoSync scheduler", () => {
     for (const c of opts.connections) {
       storage.set(`t212_sync_${c.id}`, JSON.stringify({ lastSync: opts.lastSyncByConn[c.id] ?? null, importedRefs: [] }));
     }
-    const kv = (m: Map<string, string>) => ({
-      get: async (k: string) => m.get(k) ?? null,
+    const kv = (m: Map<string, string>, hook = false) => ({
+      get: async (k: string) => {
+        if (hook) await opts.beforeGet?.(k);
+        return m.get(k) ?? null;
+      },
       set: async (k: string, v: string) => void m.set(k, v),
       delete: async (k: string) => void m.delete(k),
     });
     return {
       api: {
-        storage: kv(storage),
+        storage: kv(storage, true),
         secrets: kv(new Map()), // empty keyring: nothing to migrate
         logger: { info: vi.fn(), error: vi.fn() },
         events: { portfolio: { onUpdateComplete: vi.fn(async () => () => {}) } },
@@ -135,5 +140,117 @@ describe("startAutoSync scheduler", () => {
 
     expect(runSyncAllMock).toHaveBeenCalledTimes(1);
     expect([...(runSyncAllMock.mock.calls[0][1]?.onlyConnectionIds ?? [])]).toEqual(["c2"]);
+  });
+
+  // Wealthfolio's portfolio-refresh event is one of the three triggers; the tests fire it by hand
+  // so they decide exactly when ticks start.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const portfolioUpdate = (ctx: any) => () =>
+    (ctx.api.events.portfolio.onUpdateComplete.mock.calls[0][0] as () => void)();
+
+  const yesterday = () => new Date(2026, 5, 7, 12, 0, 0).toISOString();
+  const settingsJson = (autoSync: boolean) => JSON.stringify({ env: "demo", autoSync });
+
+  it("two triggers fired before the storage reads resolve start one sync", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const ctx = makeCtx({
+      connections: [{ id: "c1" }],
+      lastSyncByConn: { c1: yesterday() },
+      beforeGet: () => gate,
+    });
+
+    handle = startAutoSync(ctx);
+    const fire = portfolioUpdate(ctx);
+    fire();
+    fire();
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(runSyncAllMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a tick that returns early does not clear the guard of one that is syncing", async () => {
+    // Tick B is held at its settings read (the second one) while tick A runs to the sync.
+    let settingsReads = 0;
+    let releaseB!: () => void;
+    const gateB = new Promise<void>((r) => (releaseB = r));
+    const ctx = makeCtx({
+      connections: [{ id: "c1" }],
+      lastSyncByConn: { c1: yesterday() },
+      beforeGet: async (key) => {
+        if (key === "t212_settings" && ++settingsReads === 2) await gateB;
+      },
+    });
+    let finishSyncA!: () => void;
+    runSyncAllMock.mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          finishSyncA = () => r({ perAccount: [], totals: { imported: 0, duplicates: 0, unresolved: 0 } });
+        }),
+    );
+
+    handle = startAutoSync(ctx);
+    const fire = portfolioUpdate(ctx);
+    fire(); // A
+    fire(); // B
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runSyncAllMock).toHaveBeenCalledTimes(1); // A is syncing
+
+    // B now reads settings with auto-sync off and returns early with nothing due.
+    await ctx.api.storage.set("t212_settings", settingsJson(false));
+    releaseB();
+    await vi.advanceTimersByTimeAsync(0);
+
+    // The user turns it back on; tick C must still see A's sync in progress.
+    await ctx.api.storage.set("t212_settings", settingsJson(true));
+    fire(); // C
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runSyncAllMock).toHaveBeenCalledTimes(1);
+
+    // Once A is done, a later trigger works again (the account is still due: the mock saved nothing).
+    finishSyncA();
+    await vi.advanceTimersByTimeAsync(0);
+    fire(); // D
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runSyncAllMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("a trigger after a tick that returned early (nothing to do) still syncs", async () => {
+    const ctx = makeCtx({
+      autoSync: false,
+      connections: [{ id: "c1" }],
+      lastSyncByConn: { c1: yesterday() },
+    });
+
+    handle = startAutoSync(ctx);
+    const fire = portfolioUpdate(ctx);
+    fire();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runSyncAllMock).not.toHaveBeenCalled();
+
+    await ctx.api.storage.set("t212_settings", settingsJson(true));
+    fire();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runSyncAllMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a trigger after a sync that threw still syncs, and the error is logged", async () => {
+    const ctx = makeCtx({
+      connections: [{ id: "c1" }],
+      lastSyncByConn: { c1: yesterday() },
+    });
+    runSyncAllMock.mockRejectedValueOnce(new Error("boom"));
+
+    handle = startAutoSync(ctx);
+    const fire = portfolioUpdate(ctx);
+    fire();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runSyncAllMock).toHaveBeenCalledTimes(1);
+    expect(ctx.api.logger.error).toHaveBeenCalledWith(expect.stringContaining("boom"));
+
+    fire();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runSyncAllMock).toHaveBeenCalledTimes(2);
   });
 });

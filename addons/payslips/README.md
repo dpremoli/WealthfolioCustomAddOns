@@ -116,7 +116,7 @@ Part of the [Wealthfolio custom add-ons monorepo](../../README.md). Requires **W
 | Permission | Functions | Why |
 |---|---|---|
 | `accounts` | `getAll`, `create` | List accounts to find the one that received each salary; create the optional Payroll account |
-| `activities` | `getAll`, `import`, `saveMany`, `getTransferPair`, `linkTransfer` | Find the deposit matching each payslip, tag it on request, and (opt-in) record payroll and link the net-pay transfer |
+| `activities` | `getAll`, `import`, `saveMany`, `getTransferPair`, `linkTransfer`, `unlinkTransfer` | Find the deposit matching each payslip, tag it on request, and (opt-in) record payroll and link the net-pay transfer (unlinked first when a corrected payslip replaces it, so your bank row is kept) |
 | `files` | `openSaveDialog` | Save a copy of a payslip PDF you choose to download |
 | `ui` | `router.add`, `navigation.navigate` | Show the add-on's pages |
 

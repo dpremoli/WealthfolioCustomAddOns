@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { isDueForBackgroundSync, startAutoSync, type AutoSyncHandle } from "./auto-sync";
 import { runSyncAll } from "../hooks/use-sync";
+import { syncCashIsaFromBank } from "./cash-isa";
 
 // Replace the real sync with a spy so the scheduler tests observe *which* connections
 // it's asked to sync without performing any network work.
@@ -10,6 +11,8 @@ vi.mock("../hooks/use-sync", () => ({
     totals: { imported: 0, duplicates: 0, unresolved: 0 },
   })),
 }));
+
+vi.mock("./cash-isa", () => ({ syncCashIsaFromBank: vi.fn(async () => null) }));
 
 const STARTUP_DELAY_MS = 8000;
 
@@ -96,6 +99,22 @@ describe("startAutoSync scheduler", () => {
     expect(runSyncAllMock).toHaveBeenCalledTimes(1);
     const ids = runSyncAllMock.mock.calls[0][1]?.onlyConnectionIds;
     expect([...(ids ?? [])]).toEqual(["c1"]);
+  });
+
+  it("adds the Cash ISA's side of bank transfers even with auto-sync off", async () => {
+    vi.mocked(syncCashIsaFromBank).mockClear();
+    handle = startAutoSync(makeCtx({ autoSync: false, connections: [], lastSyncByConn: {} }));
+    await vi.advanceTimersByTimeAsync(STARTUP_DELAY_MS);
+    expect(syncCashIsaFromBank).toHaveBeenCalledTimes(1);
+    expect(runSyncAllMock).not.toHaveBeenCalled();
+  });
+
+  it("still syncs when the Cash ISA step fails", async () => {
+    vi.mocked(syncCashIsaFromBank).mockRejectedValueOnce(new Error("locked"));
+    const lastSyncByConn = { c1: new Date(2026, 5, 7, 12, 0, 0).toISOString() };
+    handle = startAutoSync(makeCtx({ connections: [{ id: "c1" }], lastSyncByConn }));
+    await vi.advanceTimersByTimeAsync(STARTUP_DELAY_MS);
+    expect(runSyncAllMock).toHaveBeenCalledTimes(1);
   });
 
   it("does nothing when auto-sync is disabled", async () => {

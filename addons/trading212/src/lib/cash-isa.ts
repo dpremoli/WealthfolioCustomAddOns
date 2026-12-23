@@ -23,6 +23,14 @@ import {
   type UnsavedRow,
 } from "@wf-addons/kit";
 import { PROVIDER } from "../constants";
+import {
+  bankRefNote,
+  confirmWrittenSides,
+  quotesRef,
+  syncBankSides,
+  withCashIsaLock,
+  type BankRefOutcome,
+} from "./cash-isa-refs";
 import { mapCsvRow, parseCsv } from "./csv";
 import type { SymbolResolver } from "./symbol-resolver";
 
@@ -99,6 +107,8 @@ export interface CashIsaState {
   lastImport?: string;
   /** The user removed the Cash ISA from the add-on; cleared by the next import. */
   removed?: boolean;
+  /** Bank references of the Cash ISA, as a bank transfer to it quotes them (see `cash-isa-refs`). */
+  refs?: string[];
 }
 
 export async function getCashIsaState(ctx: AddonContext): Promise<CashIsaState> {
@@ -112,6 +122,23 @@ export async function getCashIsaState(ctx: AddonContext): Promise<CashIsaState> 
 export async function forgetCashIsa(ctx: AddonContext): Promise<void> {
   const state = await getCashIsaState(ctx);
   await jsonStore(ctx.api.storage).set<CashIsaState>(STATE_KEY, { ...state, removed: true });
+}
+
+/** Saves the Cash ISA's bank references; an empty list turns recognising them off. */
+export async function setCashIsaRefs(ctx: AddonContext, refs: string[]): Promise<void> {
+  const state = await getCashIsaState(ctx);
+  await jsonStore(ctx.api.storage).set<CashIsaState>(STATE_KEY, { ...state, refs: refs.length > 0 ? refs : undefined });
+}
+
+/**
+ * Adds the Cash ISA's side of the bank moves that quote its reference (see `cash-isa-refs`). Null
+ * when there is nothing to do it for: no reference saved, no Cash ISA account, or it was removed.
+ */
+export async function syncCashIsaFromBank(ctx: AddonContext): Promise<BankRefOutcome | null> {
+  const { refs, removed } = await getCashIsaState(ctx);
+  if (removed || !refs?.length) return null;
+  const { account } = await findCashIsa(ctx, await ctx.api.accounts.getAll());
+  return account ? withCashIsaLock(() => syncBankSides(ctx, account.id, refs)) : null;
 }
 
 /** Whether `account` is the Cash account this add-on created for the Cash ISA. */
@@ -199,8 +226,19 @@ export interface CashIsaImportResult {
  * when the answer says it was stored (kit `importStoredRows`); the rest come back as `unsaved` and
  * wait in a list of their own (`REFUSED_KEY`): they are reconciled and sent again with every
  * import, and leave the list once stored.
+ *
+ * A row the add-on wrote from the bank's side (see `cash-isa-refs`) is taken for the export's own
+ * when it has the same amount, and removed again when the export shows something else.
  */
-export async function importCashIsa(
+export function importCashIsa(
+  ctx: AddonContext,
+  accountId: string,
+  activities: ActivityImport[],
+): Promise<CashIsaImportResult> {
+  return withCashIsaLock(() => importRows(ctx, accountId, activities));
+}
+
+async function importRows(
   ctx: AddonContext,
   accountId: string,
   activities: ActivityImport[],
@@ -222,11 +260,15 @@ export async function importCashIsa(
     accountId,
   );
   const { present } = reconciled;
-  const { toImport, adopted } = adoptUntrackedRows(reconciled.toImport, existing, reconciled.ledger, accountId, {
+  const { toImport, adopted, adoptedRows } = adoptUntrackedRows(reconciled.toImport, existing, reconciled.ledger, accountId, {
     equivalents: { DEPOSIT: ["TRANSFER_IN"], WITHDRAWAL: ["TRANSFER_OUT"] },
     // The two legs of a move can be dated days apart; a transfer made by hand carries one date.
     windowMs: MOVE_MATCH_WINDOW_MS,
   });
+  await confirmWrittenSides(
+    ctx,
+    adoptedRows.map((r) => r.id),
+  );
   let imported = 0;
   let unsaved: UnsavedRow[] = [];
   let accounted = [...present, ...adopted];
@@ -243,13 +285,16 @@ export async function importCashIsa(
     refused.entries.length > 0 || refused.dropped > 0 || unsaved.length > 0
       ? await saveRefused(ctx.api.storage, REFUSED_KEY, recordRefused(refused, accounted, unsaved))
       : refused;
-  await store.set<CashIsaState>(STATE_KEY, { accountId, lastImport: new Date().toISOString() });
+  const { refs } = await getCashIsaState(ctx);
+  await store.set<CashIsaState>(STATE_KEY, { accountId, lastImport: new Date().toISOString(), refs });
   const moves = await matchWithOtherAccounts(ctx, accountId);
+  const fromBank = await syncBankSides(ctx, accountId, refs ?? []);
+  const notes = [moveLinkNote("your bank account", moves), bankRefNote(fromBank)].filter(Boolean);
   return {
     imported,
     duplicates: present.length + adopted.length,
-    linked: moves.linked,
-    moveNote: moveLinkNote("your bank account", moves) ?? undefined,
+    linked: moves.linked + fromBank.linked,
+    moveNote: notes.length > 0 ? notes.join(" ") : undefined,
     unsaved,
     refused: refusedNow,
     error: refusedError(refusedNow),
@@ -260,7 +305,8 @@ export async function importCashIsa(
  * Finds the other half of the Cash ISA's deposits and withdrawals in the user's other cash
  * accounts (a Monzo account that the Monzo add-on synced, say) and, for each confident pair,
  * converts both rows to a linked transfer (see kit `linkMovesBetween`). Only rows whose payee
- * points at Trading 212 (its name or one of the user's Trading 212 account numbers) are
+ * points at Trading 212 (its name, one of the user's Trading 212 account numbers, or the Cash
+ * ISA's own bank reference) are
  * considered on the other side, so unrelated moves of the same amount are not mistaken for each
  * other. Deposits from accounts that are not in Wealthfolio have no counterpart, so they stay
  * deposits (an unlinked transfer would drop them from the ISA allowance). Never throws.
@@ -269,11 +315,12 @@ export async function matchWithOtherAccounts(ctx: AddonContext, isaAccountId: st
   try {
     const accounts = await ctx.api.accounts.getAll();
     const refs = trading212Refs(accounts);
+    const own = (await getCashIsaState(ctx)).refs ?? [];
     return await linkMovesBetween(ctx, {
       accounts,
       mine: [isaAccountId],
       theirs: (a) => a.accountType === "CASH" && a.provider !== PROVIDER,
-      theirRow: (r) => isTrading212Payee(r.comment, refs),
+      theirRow: (r) => isTrading212Payee(r.comment, refs) || quotesRef(r.comment, own),
     });
   } catch (err) {
     return { linked: 0, ambiguous: [] as string[], failed: [(err as Error).message] };

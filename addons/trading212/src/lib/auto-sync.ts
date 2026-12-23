@@ -2,6 +2,8 @@ import type { AddonContext } from "@wealthfolio/addon-sdk";
 import { startBackgroundChecks } from "@wf-addons/kit";
 import { ensureMigrated, getConnections, getSettings, getSyncState } from "../hooks/use-config";
 import { runSyncAll } from "../hooks/use-sync";
+import { syncCashIsaFromBank } from "./cash-isa";
+import { bankRefNote } from "./cash-isa-refs";
 
 // How often the scheduler re-checks whether any account is due while the app stays
 // open — covers a long-running session crossing midnight into a new calendar day.
@@ -48,6 +50,9 @@ export interface AutoSyncHandle {
  * syncs only the accounts that are *due* (see {@link isDueForBackgroundSync}); a
  * same-day trigger is a cheap no-op. Honours the `autoSync` setting (opt-out).
  *
+ * Every trigger also adds the Cash ISA's side of new bank transfers that quote its reference. That
+ * has a switch of its own (saving a reference) and calls no API, so it runs with `autoSync` off too.
+ *
  * Background runs never confirm a tracking-mode switch, so a drifted account is
  * skipped rather than having its data cleared without the user's say-so.
  */
@@ -55,10 +60,22 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
   let stopped = false;
   let running = false; // re-entrancy guard so overlapping triggers don't double-sync
 
+  async function cashIsaStep(trigger: string): Promise<void> {
+    try {
+      const outcome = await syncCashIsaFromBank(ctx);
+      if (!outcome) return;
+      if (outcome.created > 0 || outcome.removed > 0) ctx.api.logger.info(`[cash-isa] ${trigger}: ${bankRefNote(outcome)}`);
+      else if (outcome.failed.length > 0) ctx.api.logger.warn(`[cash-isa] ${trigger}: ${bankRefNote(outcome)}`);
+    } catch (e) {
+      ctx.api.logger.error(`[cash-isa] ${trigger} failed: ${(e as Error).message}`);
+    }
+  }
+
   async function tick(trigger: string): Promise<void> {
     if (stopped || running) return;
     try {
       await ensureMigrated(ctx); // v1 → v2 storage layout must be in place before reading
+      await cashIsaStep(trigger);
       const settings = await getSettings(ctx);
       if (settings?.autoSync === false) return; // user opted out
 

@@ -297,6 +297,25 @@ the same row, not imported again. The Monzo add-on does the same from its side, 
 matter which one sees the pair second. Anything left can be linked in Wealthfolio's **Link
 Transfer** dialog.
 
+**Without waiting for the CSV.** Until an export is imported, a payment from your bank to the Cash
+ISA has no other half, and Wealthfolio counts it as spending. To avoid that, enter the Cash ISA's
+**bank reference** on its row under **Settings → Connected accounts**: the number after "Ref:" on a
+bank transfer to it. While Wealthfolio is open, the add-on then looks for transfers in your other
+cash and card accounts that quote the number, adds the Cash ISA's side of each, and links the two.
+This needs no Trading 212 request, so it also runs with **Automatic sync** off; clear the field to
+stop it.
+
+The added side assumes the whole payment reached the Cash ISA, and the export has the last word:
+
+- same amount within 3 days: the added row becomes the export's row, and nothing is added twice;
+- a different amount, or an export that runs more than 3 days past the payment without it (part of
+  the money went to Invest, say): the added row is removed, the bank row goes back to what it was,
+  and the payment is listed on the Cash ISA's row in Settings so you can check it.
+
+Wealthfolio deletes **both** halves of a linked transfer when you delete one. To remove only the Cash
+ISA's side, unlink the pair first; the add-on does not add that side again. (Importing a CSV that has
+the move does link it again.)
+
 ### "Wealthfolio has not approved network access to …"
 
 Wealthfolio only lets an add-on reach the network hosts you ticked in its permission
@@ -337,6 +356,15 @@ never a separate fee.
 - Requests can only reach the hosts declared in the manifest, over HTTPS.
 
 ---
+
+## Upgrading to 2.7.0
+
+- **Bank transfers to the Cash ISA can count as savings straight away.** Enter the Cash ISA's bank
+  reference in Settings; see [Cash ISA (CSV import)](#cash-isa-csv-import). Nothing changes until you do.
+- **Switching an account from Transactions to Holdings keeps linked bank rows.** Wealthfolio deletes
+  both halves of a linked transfer, so clearing the account also deleted the bank's side.
+- Both need one more Activities permission, `unlinkTransfer`; Wealthfolio asks you to approve it
+  when you update.
 
 ## Upgrading to 2.6.7
 

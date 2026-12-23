@@ -204,7 +204,8 @@ export function locateLedgerRows<E extends ExistingActivityLike>(
  * currency and amount, and a date within `windowMs` (a day by default); each such row is used
  * once, nearest date first. `eligible` limits which incoming rows may do this. The ledger from
  * {@link reconcileWithLedger} already records the dropped ids, so they count as imported from
- * then on, and the hand-made row itself is never rewritten.
+ * then on, and the hand-made row itself is never rewritten. `adoptedRows` are the account rows that
+ * stood for `adopted`, in the same order.
  */
 export function adoptUntrackedRows<E extends ExistingActivityLike>(
   toImport: ActivityImport[],
@@ -216,7 +217,7 @@ export function adoptUntrackedRows<E extends ExistingActivityLike>(
     eligible?: (a: ActivityImport) => boolean;
     windowMs?: number;
   },
-): { toImport: ActivityImport[]; adopted: ActivityImport[] } {
+): { toImport: ActivityImport[]; adopted: ActivityImport[]; adoptedRows: E[] } {
   const windowMs = opts.windowMs ?? 24 * 60 * 60 * 1000;
   const incoming = new Set(toImport.map((a) => a.id));
   const tracked = new Map<string, number>();
@@ -246,6 +247,7 @@ export function adoptUntrackedRows<E extends ExistingActivityLike>(
   const time = (d: Date | string | undefined | null) => new Date(d ?? 0).getTime();
   const keep: ActivityImport[] = [];
   const adopted: ActivityImport[] = [];
+  const adoptedRows: E[] = [];
   for (const a of toImport) {
     const types = opts.equivalents[String(a.activityType)] ?? [];
     let best = -1;
@@ -266,11 +268,11 @@ export function adoptUntrackedRows<E extends ExistingActivityLike>(
       });
     }
     if (best >= 0) {
-      free.splice(best, 1);
+      adoptedRows.push(...free.splice(best, 1));
       adopted.push(a);
     } else keep.push(a);
   }
-  return { toImport: keep, adopted };
+  return { toImport: keep, adopted, adoptedRows };
 }
 
 /**

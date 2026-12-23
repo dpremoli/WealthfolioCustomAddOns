@@ -262,6 +262,7 @@ describe("adoptUntrackedRows", () => {
     const out = adoptUntrackedRows(r.toImport, [row], r.ledger, "acc", opts);
     expect(out.toImport).toEqual([]);
     expect(out.adopted.map((a) => a.id)).toEqual(["tx_1"]);
+    expect(out.adoptedRows).toEqual([row]);
   });
 
   it("uses each hand-made row once, and only for a matching direction, amount and date", () => {

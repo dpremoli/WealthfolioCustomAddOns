@@ -182,6 +182,28 @@ describe("pages (smoke)", () => {
       ],
     });
 
+  it("settings: saves the Cash ISA's bank reference, refuses one that isn't a number, and lists mismatches", async () => {
+    const { ctx, storage } = dashboardCtx(false);
+    storage.set("t212_cash_isa", JSON.stringify({ accountId: "cash-isa", refs: ["11112222"] }));
+    storage.set(
+      "t212_cash_isa_bankref_unmatched",
+      JSON.stringify([{ id: "x", date: "2026-07-14T09:00:00.000Z", amount: 1000, currency: "GBP", direction: "to" }]),
+    );
+    renderPage(SettingsPage, ctx);
+    const input = (await screen.findByLabelText(/Bank reference/)) as HTMLInputElement;
+    expect(input.value).toBe("11112222");
+    expect(screen.getByText(/£1,000\.00 on 14 Jul 2026/)).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: "Ref" } });
+    fireEvent.submit(input.form!);
+    expect(await screen.findByText(/Not a bank reference: Ref/)).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: "12345678" } });
+    fireEvent.submit(input.form!);
+    await waitFor(() => expect(JSON.parse(storage.get("t212_cash_isa")!).refs).toEqual(["12345678"]));
+    expect(await screen.findByText(/Saved\. No new transfers to add/)).toBeTruthy();
+  });
+
   it("dashboard: lists the card account and the Cash ISA next to the API connections", async () => {
     const { ctx } = dashboardCtx(true);
     renderPage(DashboardPage, ctx);

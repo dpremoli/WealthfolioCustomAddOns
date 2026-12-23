@@ -567,6 +567,40 @@ describe("a full switch on an account that already holds an older card import", 
     const inv = again.perAccount.find((r) => r.connectionId === "inv")!;
     expect(inv.log.join("\n")).toMatch(/deleted 27 funding transfers whose other half was gone/);
   });
+
+  it("a connection lost when the old card rows are funded right after the backfill does not skip the first check for good", async () => {
+    const host = withOlderCardImport();
+    // An older card row from before Trading 212's export starts, with no funding: only the step after the
+    // backfill finds it and sends its pair.
+    host.stored.get("acc-card")!.push({
+      id: "old-extra", accountId: "acc-card", activityType: "WITHDRAWAL", assetSymbol: null, exchangeMic: null, quantity: null,
+      unitPrice: null, fee: null, currency: "GBP", date: new Date(`${day(900)}T12:00:00Z`), amount: 7.5, comment: "Greggs · Eating out",
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const api = host.ctx.api as any;
+    const real = api.activities.import;
+    let dropped = 0;
+    api.activities.import = async (rows: { id?: string }[]) => {
+      if (rows.some((r) => r.id?.startsWith("t212-card-old-"))) {
+        dropped++;
+        throw new Error("Failed to fetch");
+      }
+      return real(rows);
+    };
+    const first = (await runSyncAll(host.ctx, {})).perAccount.find((r) => r.connectionId === "inv")!;
+    expect(dropped).toBeGreaterThan(0);
+    expect(first.error).toBeTruthy();
+    // The backfill finished, but nothing was compared: the saved state says so and asks for a check.
+    const saved = JSON.parse(host.storage.get("t212_sync_inv")!);
+    expect(saved.lastSync).toBeTruthy();
+    expect(saved.verification).toMatchObject({ ok: false, pending: true, mismatches: [] });
+
+    api.activities.import = real;
+    const second = (await runSyncAll(host.ctx, {})).perAccount.find((r) => r.connectionId === "inv")!;
+    expect(second.verification?.ok, second.log.join("\n")).toBe(true);
+    expect(JSON.parse(host.storage.get("t212_sync_inv")!).verification).toMatchObject({ ok: true });
+    expect(JSON.parse(host.storage.get("t212_sync_inv")!).verification.pending).toBeUndefined();
+  }, 30_000);
 });
 
 describe("splits Trading 212 does not export, against the fake host", () => {
@@ -605,6 +639,62 @@ describe("splits Trading 212 does not export, against the fake host", () => {
     expect(Number(host.holdings("acc-inv").find((h) => h.instrument?.symbol === "AMZN")?.quantity)).toBeCloseTo(2.1649, 6);
     expect(inv.log.join("\n")).toMatch(/adding the 20:1 split of 2022-06-06/);
   });
+});
+
+describe("a connection lost while the add-on adds a missing split", () => {
+  function amazonHost() {
+    const host = new FakeWealthfolio(ACCOUNTS, {
+      search: (q) => (q.startsWith("AMZN") || q === "US0231351067" ? [{ symbol: "AMZN", exchangeMic: "XNAS", currency: "USD", score: 1, quoteType: "EQUITY" }] : [{ symbol: q.split("_")[0], exchangeMic: "XLON", currency: "GBP", score: 1, quoteType: "EQUITY" }]),
+    });
+    connect(host, CONNS);
+    const d = realisticDataset();
+    d.inv.csv.push(
+      row({
+        Action: "Market buy", Time: "2021-09-01T10:00:00Z", ISIN: "US0231351067", Ticker: "AMZN", Name: "Amazon",
+        "No. of shares": 0.108245, "Price / share": 3400, "Currency (Price / share)": "USD", "Exchange rate": 1.37, Total: 268.5, "Currency (Total)": "GBP", ID: "AMZN-1",
+      }),
+    );
+    installTrading212(host, { t212_auth_inv: d.inv, t212_auth_isa: d.isa }, (s) => host.cash(s === "t212_auth_inv" ? "acc-inv" : "acc-isa"));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const api = host.ctx.api as any;
+    const t212 = api.network.request;
+    api.network.request = async (req: { url: string; auth?: { secretKey: string } }) => {
+      if (req.url.includes("/positions") && req.auth?.secretKey === "t212_auth_inv") {
+        const base = JSON.parse((await t212(req)).body);
+        return json([...base, { instrument: { ticker: "AMZN_US_EQ", isin: "US0231351067", name: "Amazon", currency: "USD" }, quantity: 2.1649 }]);
+      }
+      return t212(req);
+    };
+    return { host, api };
+  }
+  const savedVerification = (host: FakeWealthfolio) => JSON.parse(host.storage.get("t212_sync_inv")!).verification;
+
+  it("saves the failed check, says what happened, and the next sync adds the split and matches", async () => {
+    const { host, api } = amazonHost();
+    const real = api.activities.import;
+    let dropped = 0;
+    api.activities.import = async (rows: { activityType: string }[]) => {
+      if (rows.some((r) => r.activityType === "SPLIT")) {
+        dropped++;
+        throw new Error("Failed to fetch");
+      }
+      return real(rows);
+    };
+    const first = (await runSyncAll(host.ctx, {})).perAccount.find((r) => r.connectionId === "inv")!;
+    expect(dropped).toBeGreaterThan(0);
+    // The check is saved as not matching, so every later sync looks again.
+    expect(savedVerification(host)).toMatchObject({ ok: false });
+    expect(first.log.join("\n")).toMatch(/Could not add the missing split/);
+    expect(first.log.join("\n")).not.toMatch(/Could not compare with Trading 212/);
+    expect(host.rows("acc-inv").filter((r) => r.activityType === "SPLIT")).toHaveLength(0);
+
+    api.activities.import = real;
+    const second = (await runSyncAll(host.ctx, {})).perAccount.find((r) => r.connectionId === "inv")!;
+    expect(second.log.join("\n")).toMatch(/adding the 20:1 split of 2022-06-06/);
+    expect(host.rows("acc-inv").filter((r) => r.activityType === "SPLIT")).toHaveLength(1);
+    expect(second.verification?.ok, second.log.join("\n")).toBe(true);
+    expect(savedVerification(host)).toMatchObject({ ok: true });
+  }, 30_000);
 });
 
 describe("an EUR account trading shares priced in pence", () => {

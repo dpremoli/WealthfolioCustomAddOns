@@ -102,6 +102,7 @@ describe("ActivityImporter", () => {
 describe("ActivityImporter when the connection drops", () => {
   const host = () => new FakeWealthfolio([{ id: "inv", name: "Invest", currency: "EUR" }]);
   const same = (id: string) => cash(id, 5, { comment: "same" });
+  const noWait = async () => {};
   /** Makes the first `import` call fail with `message`, after storing its rows or without. */
   function dropImportOnce(h: FakeWealthfolio, when: "after" | "before", message = "Failed to fetch") {
     const real = h.ctx.api.activities.import;
@@ -118,7 +119,7 @@ describe("ActivityImporter when the connection drops", () => {
     it(`takes what the account holds after "${message}" for the answer: all stored, one call, identical rows once each`, async () => {
       const h = host();
       const importCall = dropImportOnce(h, "after", message);
-      const out = await new ActivityImporter(h.ctx).importRows([[same("a1")], [same("a2")], [cash("b", 7)]]);
+      const out = await new ActivityImporter(h.ctx, undefined, { sleep: noWait }).importRows([[same("a1")], [same("a2")], [cash("b", 7)]]);
       expect(out).toMatchObject({ imported: 3, duplicates: 0, rejected: [] });
       expect(out.importedIds.sort()).toEqual(["a1", "a2", "b"]);
       expect(importCall).toHaveBeenCalledTimes(1);
@@ -130,26 +131,26 @@ describe("ActivityImporter when the connection drops", () => {
     const h = host();
     const importCall = dropImportOnce(h, "before");
     const rows = [[cash("a", 1)], [cash("b", 2)]];
-    await expect(new ActivityImporter(h.ctx).importRows(rows)).rejects.toThrow(
+    await expect(new ActivityImporter(h.ctx, undefined, { sleep: noWait }).importRows(rows)).rejects.toThrow(
       "The connection dropped while Wealthfolio was saving 2 rows, and not all of them are there yet. The next sync checks again and adds what is missing.",
     );
     expect(importCall).toHaveBeenCalledTimes(1);
     expect(h.rows("inv")).toHaveLength(0);
 
-    const next = await new ActivityImporter(h.ctx).importRows(rows);
+    const next = await new ActivityImporter(h.ctx, undefined, { sleep: noWait }).importRows(rows);
     expect(next).toMatchObject({ imported: 2, duplicates: 0 });
     expect(h.rows("inv")).toHaveLength(2);
   });
 
   it("does not take a new row for one the account already holds just because their content is the same", async () => {
     const h = host();
-    await new ActivityImporter(h.ctx).importRows([[same("old")]]);
+    await new ActivityImporter(h.ctx, undefined, { sleep: noWait }).importRows([[same("old")]]);
     dropImportOnce(h, "before");
     // One of the two is the stored row; the other is new and, lost before it was stored, must not count.
-    await expect(new ActivityImporter(h.ctx).importRows([[same("old")], [same("new")]])).rejects.toThrow(/not all of them are there yet/);
+    await expect(new ActivityImporter(h.ctx, undefined, { sleep: noWait }).importRows([[same("old")], [same("new")]])).rejects.toThrow(/not all of them are there yet/);
     expect(h.rows("inv")).toHaveLength(1);
 
-    const next = await new ActivityImporter(h.ctx).importRows([[same("old")], [same("new")]]);
+    const next = await new ActivityImporter(h.ctx, undefined, { sleep: noWait }).importRows([[same("old")], [same("new")]]);
     expect(next).toMatchObject({ imported: 1, duplicates: 1 });
     expect(h.rows("inv")).toHaveLength(2);
   });
@@ -167,9 +168,9 @@ describe("ActivityImporter when the connection drops", () => {
       return real(rows);
     }) as typeof real;
     const rows = [[cash("a", 1)], [cash("b", 2)], [cash("c", 3)]];
-    await expect(new ActivityImporter(h.ctx).importRows(rows)).rejects.toThrow(/saving 3 rows/);
+    await expect(new ActivityImporter(h.ctx, undefined, { sleep: noWait }).importRows(rows)).rejects.toThrow(/saving 3 rows/);
     expect(h.rows("inv")).toHaveLength(1);
-    expect(await new ActivityImporter(h.ctx).importRows(rows)).toMatchObject({ imported: 2, duplicates: 1 });
+    expect(await new ActivityImporter(h.ctx, undefined, { sleep: noWait }).importRows(rows)).toMatchObject({ imported: 2, duplicates: 1 });
     expect(h.rows("inv")).toHaveLength(3);
   });
 
@@ -180,7 +181,7 @@ describe("ActivityImporter when the connection drops", () => {
       if (rows.some((r) => r.id === "bad")) throw new Error("The operation could not be completed.");
       return real(rows);
     }) as typeof real;
-    const out = await new ActivityImporter(h.ctx).importRows([[cash("a", 1)], [cash("bad", 2)], [cash("c", 3)]]);
+    const out = await new ActivityImporter(h.ctx, undefined, { sleep: noWait }).importRows([[cash("a", 1)], [cash("bad", 2)], [cash("c", 3)]]);
     expect(out.imported).toBe(2);
     expect(out.rejected.map((r) => r.activity.id)).toEqual(["bad"]);
   });
@@ -192,9 +193,85 @@ describe("ActivityImporter when the connection drops", () => {
     });
     h.ctx.api.activities.checkImport = check as unknown as typeof h.ctx.api.activities.checkImport;
     const importCall = vi.spyOn(h.ctx.api.activities, "import");
-    await expect(new ActivityImporter(h.ctx).importRows([[cash("a", 1)], [cash("b", 2)], [cash("c", 3)], [cash("d", 4)]])).rejects.toThrow("Failed to fetch");
+    await expect(new ActivityImporter(h.ctx, undefined, { sleep: noWait }).importRows([[cash("a", 1)], [cash("b", 2)], [cash("c", 3)], [cash("d", 4)]])).rejects.toThrow("Failed to fetch");
     expect(check).toHaveBeenCalledTimes(1);
     expect(importCall).not.toHaveBeenCalled();
+  });
+  it("throws when twins are sent and only one of them was stored: the account holds one, so one is missing", async () => {
+    const h = host();
+    const real = h.ctx.api.activities.import;
+    let first = true;
+    h.ctx.api.activities.import = (async (rows: ActivityImport[]) => {
+      if (first) {
+        first = false;
+        await real(rows.slice(0, 1));
+        throw new Error("Failed to fetch");
+      }
+      return real(rows);
+    }) as typeof real;
+    const rows = [[same("t1")], [same("t2")]];
+    await expect(new ActivityImporter(h.ctx, undefined, { sleep: noWait }).importRows(rows)).rejects.toThrow(/saving 2 rows/);
+    expect(h.rows("inv")).toHaveLength(1);
+    expect(await new ActivityImporter(h.ctx, undefined, { sleep: noWait }).importRows(rows)).toMatchObject({ imported: 1, duplicates: 1 });
+    expect(h.rows("inv")).toHaveLength(2);
+  });
+
+  describe("a write the host finishes after the client is gone", () => {
+    /** The first `import` fails; the rows reach the account when `landOn` waits have passed. */
+    function lateHost(landAfterWaits: number | null) {
+      const h = host();
+      const real = h.ctx.api.activities.import;
+      let calls = 0;
+      let pending: ActivityImport[] | null = null;
+      h.ctx.api.activities.import = (async (rows: ActivityImport[]) => {
+        if (calls++ === 0) {
+          pending = rows;
+          throw new Error("Failed to fetch");
+        }
+        return real(rows);
+      }) as typeof real;
+      const waits: number[] = [];
+      const sleep = async (ms: number) => {
+        waits.push(ms);
+        if (landAfterWaits !== null && waits.length === landAfterWaits && pending) await real(pending);
+      };
+      return { h, waits, sleep, calls: () => calls };
+    }
+    const rows = [[cash("a", 1)], [cash("b", 2)]];
+
+    it("takes rows that land after 1 s as stored", async () => {
+      const t = lateHost(1);
+      const out = await new ActivityImporter(t.h.ctx, undefined, { sleep: t.sleep }).importRows(rows);
+      expect(out).toMatchObject({ imported: 2, duplicates: 0 });
+      expect(t.waits).toEqual([1_000]);
+      expect(t.calls()).toBe(1);
+    });
+
+    it("takes rows that land after 3 s more as stored", async () => {
+      const t = lateHost(2);
+      const out = await new ActivityImporter(t.h.ctx, undefined, { sleep: t.sleep }).importRows(rows);
+      expect(out.imported).toBe(2);
+      expect(t.waits).toEqual([1_000, 3_000]);
+    });
+
+    it("throws when the rows never land, after waiting 1 s and then 3 s more", async () => {
+      const t = lateHost(null);
+      await expect(new ActivityImporter(t.h.ctx, undefined, { sleep: t.sleep }).importRows(rows)).rejects.toThrow(/not all of them are there yet/);
+      expect(t.waits).toEqual([1_000, 3_000]);
+      expect(t.calls()).toBe(1);
+    });
+
+    it("does not wait when every row is already there at the first look", async () => {
+      const h = host();
+      const real = h.ctx.api.activities.import;
+      h.ctx.api.activities.import = (async (r: ActivityImport[]) => {
+        await real(r);
+        throw new Error("Failed to fetch");
+      }) as typeof real;
+      const waits: number[] = [];
+      await new ActivityImporter(h.ctx, undefined, { sleep: async (ms) => void waits.push(ms) }).importRows(rows);
+      expect(waits).toEqual([]);
+    });
   });
 });
 

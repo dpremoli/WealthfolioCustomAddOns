@@ -369,12 +369,16 @@ never a separate fee.
 - **A dropped connection no longer fails an account.** When Wealthfolio loses the connection to
   its server in the middle of a sync (a laptop that wakes from sleep, a flaky network), the calls that only
   read, or save the same value again, are repeated for up to about 90 seconds in total, and the
-  result of the sync is saved within 30 more. Saving activities is never repeated blindly: the sync reads
-  what the account holds afterwards and records only what is really there, so no row is saved twice
-  or lost; if some are missing it says so, and the next sync adds them.
+  result of the sync is saved within 30 more. Requests to Trading 212 are repeated for about 14
+  seconds only. Saving activities is never repeated blindly: after a connection the browser reports as
+  lost, the sync reads what the account holds and records only what is really there, so no row is saved
+  twice or lost; if some are missing it says so, and the next sync adds them. An import that Wealthfolio's
+  server answers with an error is still split and sent again, as before.
 - **Card history is asked for at the start of a refresh** and checked when Trading 212's rate limit
   allows, so a sync that refreshes card spending should finish sooner. The first card history is as
   slow as before.
+- **A second identical card purchase on the same day is no longer lost** when a card refresh falls between
+  the two purchases. One that was already lost before 2.8.2 stays missing until you add it by hand.
 - Nothing to do when you update.
 
 ## Upgrading to 2.8.0

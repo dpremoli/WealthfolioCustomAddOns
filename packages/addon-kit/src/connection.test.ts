@@ -203,28 +203,55 @@ describe("withRetries", () => {
   });
 
   it("starts the budget again when a drop comes more than 5 minutes after the last wait", async () => {
-    const down = vi.fn(async () => {
+    const { clock, sleeps, opts } = clockRig();
+    let readUp = false;
+    let readDrops = 0;
+    const getAll = vi.fn(async () => {
+      if (!readUp || readDrops++ < 1) throw lost();
+      return "rows";
+    });
+    const set = vi.fn(async () => {
       throw lost();
     });
-    const { clock, sleeps, opts } = clockRig();
-    let dropped = false;
-    const set = vi.fn(async () => {
-      if (!dropped) {
-        dropped = true;
-        throw lost();
-      }
-    });
-    const ctx = withRetries(ctxOf({ activities: { getAll: down }, storage: { set } }), opts);
+    const ctx = withRetries(ctxOf({ activities: { getAll }, storage: { set } }), opts);
     await expect(ctx.api.activities.getAll()).rejects.toThrow(); // 90 s used up
-    clock.t += 4 * 60_000;
+    await expect(ctx.api.storage.set("k", "v")).rejects.toThrow(); // and the 30 s kept for storage
     sleeps.length = 0;
+
+    clock.t += 4 * 60_000;
     await expect(ctx.api.activities.getAll()).rejects.toThrow();
-    expect(sleeps).toEqual([]); // still within the 5 minutes: no refill
+    expect(sleeps).toEqual([]); // still within the 5 minutes: no refill, a read fails at once
 
     clock.t += 2 * 60_000; // 6 minutes after the last wait
-    await expect(ctx.api.storage.set("k", "v")).resolves.toBeUndefined();
-    expect(set).toHaveBeenCalledTimes(2);
+    readUp = true; // the connection is back, apart from one more drop
+    await expect(ctx.api.activities.getAll()).resolves.toBe("rows");
     expect(sleeps).toEqual([1_000]);
+  });
+
+  it("does not start the budget again on a call's later failures, however long its attempts take", async () => {
+    const { clock, sleeps, opts } = clockRig();
+    let calls = 0;
+    const getAll = vi.fn(async () => {
+      clock.t += 6 * 60_000; // every attempt takes longer than the refill gap
+      if (++calls > 60) throw new Error("gave up in the test");
+      throw lost();
+    });
+    const ctx = withRetries(ctxOf({ activities: { getAll } }), opts);
+    await expect(ctx.api.activities.getAll()).rejects.toThrow("Failed to fetch");
+    expect(calls).toBeLessThanOrEqual(11);
+    expect(sleeps.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(90_000);
+  });
+
+  it("does not hand budget back when the clock was set back during a wait", async () => {
+    const { sleeps, opts } = clockRig(() => -10 * 60_000);
+    let calls = 0;
+    const getAll = vi.fn(async () => {
+      if (++calls > 60) throw new Error("gave up in the test");
+      throw lost();
+    });
+    const ctx = withRetries(ctxOf({ activities: { getAll } }), opts);
+    await expect(ctx.api.activities.getAll()).rejects.toThrow("Failed to fetch");
+    expect(sleeps.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(90_000);
   });
 
   describe("shared waits", () => {

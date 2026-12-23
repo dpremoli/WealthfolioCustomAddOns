@@ -361,7 +361,9 @@ export class Trading212Client {
     // Collecting starts here, so a long main part before it does not eat into the ten minutes.
     const deadline = this.now() + EXPORT_DEADLINE_MS;
     for (let first = true; ; first = false) {
-      const wait = Math.max(first ? acceptedAt + FIRST_CHECK_MS : 0, this.listAllowedAt) - this.now();
+      // Never more than the limit itself: a clock set back must not turn into a wait of minutes.
+      this.listAllowedAt = Math.min(this.listAllowedAt, this.now() + LIST_LIMIT_MS);
+      const wait = Math.min(Math.max(first ? acceptedAt + FIRST_CHECK_MS : 0, this.listAllowedAt) - this.now(), LIST_LIMIT_MS);
       if (wait > 0) await this.sleep(wait);
       const reports = await this.listExports();
       const report = reports.find((r) => r.reportId === reportId);

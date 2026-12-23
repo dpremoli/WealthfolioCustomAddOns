@@ -1825,6 +1825,8 @@ describe("runSyncAll — the card export is asked for at the start", () => {
     mainFails?: boolean;
     /** How long the main part's first call takes (ms on the fake clock). */
     mainDelayMs?: number;
+    /** Trading 212 lists only the reports that were asked for (by their window), so each window is asked for. */
+    listOnlyAsked?: boolean;
   } = {}) {
     const mode = opts.mode ?? "TRANSACTIONS";
     const events: string[] = [];
@@ -1840,9 +1842,10 @@ describe("runSyncAll — the card export is asked for at the start", () => {
           if (failure instanceof Error) throw failure;
           if (failure) return failure;
           posts.push(JSON.parse(req.body!));
-          return jsonResponse({ reportId: 5 });
+          return jsonResponse({ reportId: opts.listOnlyAsked ? posts.length : 5 });
         }
         events.push("GET list");
+        if (opts.listOnlyAsked) return jsonResponse(posts.map((w, i) => ({ ...FINISHED_REPORT, reportId: i + 1, ...w })));
         return jsonResponse([{ ...FINISHED_REPORT, reportId: 5, timeFrom: "2000-01-01T00:00:00Z" }]);
       }
       if (u.includes("amazonaws.com")) {
@@ -1908,7 +1911,8 @@ describe("runSyncAll — the card export is asked for at the start", () => {
     const s = cardSync({ mainDelayMs: 5_000 });
     await run(s);
     expect(s.posts).toHaveLength(1);
-    expect(s.posts[0]).toMatchObject({ timeFrom: TWO_DAYS_AGO, timeTo: NOW.toISOString() });
+    // The window starts at the previous UTC day's start before the watermark, to take in recorded rows of that day.
+    expect(s.posts[0]).toMatchObject({ timeFrom: "2026-05-29T00:00:00.000Z", timeTo: NOW.toISOString() });
     expect(s.cardLastSync()).toBe(NOW.toISOString());
     // The sync went on well past that moment (the main part, then the 20 s Trading 212 is given).
     expect(Date.now() - Date.parse(s.cardLastSync()!)).toBeGreaterThanOrEqual(20_000);
@@ -1951,13 +1955,24 @@ describe("runSyncAll — the card export is asked for at the start", () => {
 
   it("asks again at the end when the request was lost on the connection, and imports the card rows", async () => {
     // Down for longer than the broker's own retries (one try and three more), then back.
-    const s = cardSync({ post: (n) => (n <= 4 ? new Error("Failed to fetch") : undefined) });
+    const s = cardSync({ mainDelayMs: 5_000, post: (n) => (n <= 4 ? new Error("Failed to fetch") : undefined) });
     const out = await run(s);
     expect(out.perAccount[0].error).toBeUndefined();
     expect(s.events.filter((e) => e === "POST")).toHaveLength(5);
     expect(s.events).toContain("import card");
     expect(s.posts).toHaveLength(1);
     expect(s.cardLastSync()).toBe(s.posts[0].timeTo);
+  });
+
+  it("walks the whole card history back from the moment the sync started, and takes that moment as the watermark", async () => {
+    const s = cardSync({ cardLastSync: null, mainDelayMs: 5_000, listOnlyAsked: true });
+    const out = await run(s);
+    expect(out.perAccount[0].error).toBeUndefined();
+    expect(s.posts.length).toBeGreaterThan(0);
+    // The newest window ends where the sync began, not where the main part finished.
+    expect(s.posts[0].timeTo).toBe(NOW.toISOString());
+    expect(s.cardLastSync()).toBe(NOW.toISOString());
+    expect(Date.now()).toBeGreaterThan(NOW.getTime() + 5_000);
   });
 
   it("asks for nothing at the start when there is no card watermark yet, or a full backfill is due", async () => {
@@ -2150,6 +2165,14 @@ describe("runSyncAll — a connection lost while Wealthfolio saves rows", () => 
   const deposit = (reference: string) => ({ type: "DEPOSIT", amount: 50, currency: "GBP", dateTime: DEPOSIT_TIME, reference });
   const LAST_SYNC = "2026-01-01T00:00:00.000Z";
 
+  // The importer looks again after 1 s and 3 s before it gives up on rows the host may still be saving.
+  beforeEach(() => {
+    vi.useFakeTimers({ now: new Date("2026-06-01T12:00:00.000Z"), toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("does not take a new deposit for the identical one the account already holds: nothing is recorded, the watermark stays, and the next sync stores exactly one more", async () => {
     const host = new FakeWealthfolio([{ id: "acc-1", name: "Invest", currency: "GBP", trackingMode: "TRANSACTIONS" }]);
     host.storage.set("t212_settings", JSON.stringify({ env: "demo" }));
@@ -2177,16 +2200,109 @@ describe("runSyncAll — a connection lost while Wealthfolio saves rows", () => 
       return realImport(rows);
     }) as typeof realImport;
 
-    const first = await runSyncAll(host.ctx, {});
+    const first = await driven(runSyncAll(host.ctx, {}));
     expect(dropped).toBe(true);
     expect(first.perAccount[0].error).toMatch(/The connection dropped while Wealthfolio was saving 1 row, and not all of them are there yet/);
     expect(refsOf(host.storage, "c1")).not.toContain("t212-txn-NEW");
     expect(JSON.parse(host.storage.get("t212_sync_c1")!).lastSync).toBe(LAST_SYNC);
     expect(host.rows("acc-1")).toHaveLength(1);
 
-    const second = await runSyncAll(host.ctx, {});
+    const second = await driven(runSyncAll(host.ctx, {}));
     expect(second.perAccount[0].error).toBeUndefined();
     expect(host.rows("acc-1")).toHaveLength(2);
     expect(JSON.parse(host.storage.get("t212_sync_c1")!).lastSync).not.toBe(LAST_SYNC);
+  });
+});
+
+describe("runSyncAll — an identical card purchase later the same day, after a refresh in between", () => {
+  const DAY = "2026-06-01";
+  const at = (hhmm: string) => new Date(`${DAY}T${hhmm}:00.000Z`);
+
+  beforeEach(() => {
+    vi.useFakeTimers({ now: at("10:00"), toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const purchase = (id: string, time: string) =>
+    `Card debit,${DAY}T${time}:00.000Z,-4.50,GBP,PRET A MANGER,RESTAURANTS,${id}`;
+
+  /** Trading 212 whose export holds every purchase in `purchases` that lies inside the window asked for. */
+  function setup(purchases: string[]) {
+    const host = new FakeWealthfolio([{ id: "acc-1", name: "Invest", currency: "GBP", trackingMode: "TRANSACTIONS" }]);
+    host.storage.set("t212_settings", JSON.stringify({ env: "demo", extractCard: true }));
+    host.storage.set("t212_connections", JSON.stringify([{ id: "c1", name: "Invest", accountId: "acc-1" }]));
+    host.storage.set(
+      "t212_sync_c1",
+      JSON.stringify({ lastSync: "2026-01-01T00:00:00.000Z", cardLastSync: "2026-05-30T10:00:00.000Z", importedRefs: [] }),
+    );
+    host.secrets.set("t212_auth_c1", btoa("kid-c1:sec"));
+    const windows: { timeFrom: string; timeTo: string }[] = [];
+    net(async (url: string, req: Req) => {
+      const u = String(url);
+      if (u.includes("/exports")) {
+        if (req.method === "POST") {
+          windows.push(JSON.parse(req.body!));
+          return jsonResponse({ reportId: windows.length });
+        }
+        return jsonResponse(windows.map((w, i) => ({ ...FINISHED_REPORT, reportId: i + 1, timeFrom: w.timeFrom, timeTo: w.timeTo, downloadLink: `https://test.amazonaws.com/${i + 1}.csv` })));
+      }
+      if (u.includes("amazonaws.com")) {
+        const w = windows[Number(/\/(\d+)\.csv/.exec(u)![1]) - 1]!;
+        const inside = purchases.filter((p) => {
+          const t = Date.parse(p.split(",")[1]!);
+          return t >= Date.parse(w.timeFrom) && t <= Date.parse(w.timeTo);
+        });
+        return textResponse([CARD_HDR, ...inside].join("\n"));
+      }
+      if (u.includes("account/summary")) return jsonResponse({ id: 99, currency: "GBP" });
+      return jsonResponse({ items: [], nextPagePath: null });
+    });
+    (host.ctx.api as unknown as { network: { request: (r: Req) => Promise<Res> } }).network.request = async (req) => netHandler(req.url, req);
+    const sync = async (now: Date) => {
+      vi.setSystemTime(now);
+      const out = await driven(runSyncAll(host.ctx, {}));
+      expect(out.perAccount[0].error, out.perAccount[0].log.join("\n")).toBeUndefined();
+      return out;
+    };
+    const card = () => host.accounts.find((a) => a.id !== "acc-1")!.id;
+    const rows = (account: string, type: string) => host.rows(account).filter((r) => r.activityType === type);
+    const cardLastSync = () => JSON.parse(host.storage.get("t212_sync_c1")!).cardLastSync as string;
+    return { host, windows, sync, card, rows, cardLastSync, purchases };
+  }
+
+  it("stores both purchases and their funding transfers, and a third refresh adds nothing", async () => {
+    const purchases = [purchase("P1", "09:00")];
+    const s = setup(purchases);
+    await s.sync(at("10:00"));
+    expect(s.rows(s.card(), "WITHDRAWAL")).toHaveLength(1);
+    expect(s.cardLastSync()).toBe(at("10:00").toISOString());
+
+    purchases.push(purchase("P2", "16:00")); // identical, later the same day
+    await s.sync(at("16:30"));
+    expect(s.rows(s.card(), "WITHDRAWAL")).toHaveLength(2);
+    expect(s.rows(s.card(), "TRANSFER_IN")).toHaveLength(2);
+    expect(s.rows("acc-1", "TRANSFER_OUT")).toHaveLength(2);
+    // The watermark is the moment of the request, not the start of the wider window.
+    expect(s.cardLastSync()).toBe(at("16:30").toISOString());
+    // The window began early enough to hold the earlier purchase: the start of the previous UTC day.
+    expect(s.windows[1]!.timeFrom).toBe("2026-05-31T00:00:00.000Z");
+
+    const before = s.host.rows().length;
+    await s.sync(at("20:00"));
+    expect(s.host.rows().length).toBe(before);
+    expect(s.rows(s.card(), "WITHDRAWAL")).toHaveLength(2);
+    expect(s.rows(s.card(), "TRANSFER_IN")).toHaveLength(2);
+    expect(s.rows("acc-1", "TRANSFER_OUT")).toHaveLength(2);
+    expect(s.cardLastSync()).toBe(at("20:00").toISOString());
+  });
+
+  it("keeps the first purchase when the wider window shows it again", async () => {
+    const s = setup([purchase("P1", "09:00")]);
+    await s.sync(at("10:00"));
+    await s.sync(at("14:00")); // nothing new
+    expect(s.rows(s.card(), "WITHDRAWAL")).toHaveLength(1);
+    expect(s.rows(s.card(), "TRANSFER_IN")).toHaveLength(1);
   });
 });

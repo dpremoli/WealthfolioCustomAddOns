@@ -84,7 +84,8 @@ export function withRetries(
       try {
         await sleep(ms);
       } finally {
-        spent += Math.min(now() - began, MAX_CHARGE_MS);
+        // At least what was asked for: a clock set back must not hand budget back.
+        spent += Math.max(ms, Math.min(now() - began, MAX_CHARGE_MS));
         lastWaitEnd = now();
         waiting = null;
       }
@@ -106,10 +107,12 @@ export function withRetries(
           if (timedOut) throw err;
           timedOut = true;
         }
+        const firstFailure = step === 0;
         const stepMs = STEPS_MS[Math.min(step++, STEPS_MS.length - 1)]!;
         // A call that fails while a wait is running joins it and pays nothing.
         if (!waiting) {
-          if (now() - lastWaitEnd > REFILL_AFTER_MS) spent = 0;
+          // Only on a call's first failure: a call whose attempts each take minutes must still run out.
+          if (firstFailure && now() - lastWaitEnd > REFILL_AFTER_MS) spent = 0;
           const left = (group === "storage" ? BUDGET_MS : BUDGET_MS - RESERVED_MS) - spent;
           if (left <= 0) throw err;
           startWait(Math.min(stepMs, left));

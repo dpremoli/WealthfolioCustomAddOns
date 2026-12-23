@@ -132,6 +132,7 @@ const MAX_EXPORT_WINDOWS = 15;
 
 /** Card history is refreshed at most this often (each refresh is a slow CSV export). */
 const CARD_REFRESH_MS = 3 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Whether an RFC 3339 timestamp is at or before the watermark (compared as instants). */
 function atOrBefore(d: string, since: string): boolean {
@@ -310,7 +311,7 @@ async function fetchCardActivities(
   const now = new Date(refresh.requestedAt);
   const windows: { start: Date; end: Date }[] = [];
   if (cardSince) {
-    windows.push({ start: new Date(cardSince), end: now });
+    windows.push({ start: new Date(refresh.from ?? cardSince), end: now });
   } else {
     let end = now;
     for (let w = 0; w < MAX_EXPORT_WINDOWS; w++) {
@@ -397,8 +398,13 @@ async function categoriseCardSpending(ctx: AddonContext, log: string[]): Promise
 
 /** What {@link startCardRefresh} decided at the start of a sync. */
 interface CardRefresh {
-  /** The card watermark the window starts at; null for the first, multi-year walk. */
+  /** The card watermark; null for the first, multi-year walk. */
   since: string | null;
+  /**
+   * Where the top-up window starts: early enough to hold every row already recorded that could match a
+   * new one by day (see {@link cardWindowStart}).
+   */
+  from?: string;
   /** Taken just before the request: the end of the newest window and the new watermark. */
   requestedAt: string;
   /** The export asked for at the start (a top-up window only). */
@@ -433,11 +439,26 @@ function startCardRefresh(
     `Asking Trading 212 for card history since ${cardLastSync.slice(0, 10)}; it is read once the rest of ` +
       "this account is synced.",
   );
+  const from = cardWindowStart(cardLastSync);
   return {
     since: cardLastSync,
+    from,
     requestedAt,
-    requested: client.startExport({ timeFrom: cardLastSync, timeTo: requestedAt }),
+    requested: client.startExport({ timeFrom: from, timeTo: requestedAt }),
   };
+}
+
+/**
+ * The start of the previous UTC day before the watermark. The importer matches a card row to the account's
+ * by its UTC day, type, amount and currency, and counts the window's recorded rows first (so a second
+ * identical coffee is still new): a recorded row can only match a new one from the watermark's own day
+ * on, and a day of margin covers a row stored with a shifted time. Rows seen again are recognised
+ * through the ledger and not imported again.
+ */
+function cardWindowStart(watermark: string): string {
+  const t = Date.parse(watermark);
+  if (Number.isNaN(t)) return watermark;
+  return new Date(Math.floor(t / DAY_MS) * DAY_MS - DAY_MS).toISOString();
 }
 
 /**
@@ -1122,6 +1143,9 @@ async function syncOne(
         // pipeline backfilled so incremental syncs only fetch a recent top-up window.
         if (cardAccountId) await setCardLastSync(ctx, conn.id, watermark);
         backfillFinished = true;
+        // The watermark is saved, so no later sync backfills again: if a step before the check fails
+        // (a lost connection), this makes the next sync run it.
+        await setVerification(ctx, conn.id, { ok: false, mismatches: [], positions: 0, checkedAt: new Date().toISOString(), settled: false, pending: true });
       } else {
         log.push("Backfill incomplete — next sync resumes from the checkpoint.");
       }
@@ -1298,7 +1322,13 @@ async function verifyAndRepair(
   // holdings, so it does not wait for the recalculation: if that was merely not finished, the
   // activities agree with Trading 212 and nothing is added.
   if (!verification.ok && gaps.length > 0) {
-    const added = await repairSplits(importer, resolver, accountId, gaps, log, dividends);
+    let added = 0;
+    try {
+      added = await repairSplits(importer, resolver, accountId, gaps, log, dividends);
+    } catch (e) {
+      // The result of the check must still be saved: without it nothing would ever check again.
+      log.push(`Could not add the missing split${gaps.length === 1 ? "" : "s"} (${errText(e)}); the next sync checks again.`);
+    }
     if (added > 0) {
       log.push(`Added ${added} missing split${added === 1 ? "" : "s"}; checking again.`);
       ({ verification } = await verifyAccount(ctx, client, accountId, resolver, importer, updates, onProgress));
@@ -1436,7 +1466,7 @@ export async function runSyncAll(
 
   // Watches Wealthfolio's recalculations, so a check after an import reads settled holdings.
   const updates = new PortfolioUpdates(ctx);
-  // Trading 212 rate-limits per API key, so connections (each with its own key) sync side by
+  // Trading 212 rate-limits per account, so connections to different accounts sync side by
   // side: an Invest and an ISA backfill export and import at the same time.
   let perAccount: SyncResult[];
   try {

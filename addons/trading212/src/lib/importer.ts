@@ -17,6 +17,9 @@ import {
  */
 export const IMPORT_CHUNK_SIZE = 1000;
 
+/** After a lost `import`, how long to wait before each further look at the account. */
+const RECHECK_AFTER_LOST_MS = [1_000, 3_000];
+
 /**
  * Rows that have to be imported in one call. Wealthfolio links a TRANSFER_OUT and a TRANSFER_IN in
  * different accounts only when both arrive in the same import, so a card purchase and the transfer
@@ -101,13 +104,15 @@ export class ActivityImporter {
   private readonly cardAccounts: Set<string>;
   /** When the last call that wrote rows (an import, a delete) returned (ms), 0 when none did. */
   lastWriteAt = 0;
+  private readonly sleep: (ms: number) => Promise<void>;
 
   constructor(
     private readonly ctx: AddonContext,
     private readonly chunkSize = IMPORT_CHUNK_SIZE,
-    opts: { cardAccountIds?: Iterable<string | undefined> } = {},
+    opts: { cardAccountIds?: Iterable<string | undefined>; sleep?: (ms: number) => Promise<void> } = {},
   ) {
     this.cardAccounts = new Set([...(opts.cardAccountIds ?? [])].filter((x): x is string => !!x));
+    this.sleep = opts.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
   }
 
   /** The activities `accountId` holds, read once per importer. */
@@ -369,22 +374,45 @@ export class ActivityImporter {
     strict = false,
   ): Promise<void> {
     const accounts = [...new Set(sent.map((a) => a.accountId))];
-    const added = new Map<string, number>();
-    const before = new Map<string, number>();
-    for (const accountId of accounts) {
-      const old = this.existing.get(accountId) ?? [];
-      const now = [...(await this.ctx.api.activities.getAll(accountId))] as ExistingActivityLike[];
-      const count = (list: ExistingActivityLike[]) => {
-        const m = new Map<string, number>();
-        for (const e of list) m.set(`${accountId}|${contentKey(e)}`, (m.get(`${accountId}|${contentKey(e)}`) ?? 0) + 1);
-        return m;
-      };
-      const was = count(old);
-      for (const [k, n] of count(now)) {
-        added.set(k, Math.max(0, n - (was.get(k) ?? 0)));
-        before.set(k, was.get(k) ?? 0);
+    // What each account held before the call, kept apart from the view that is replaced by each reading.
+    const baseline = new Map(accounts.map((id) => [id, this.existing.get(id) ?? []]));
+    const read = async () => {
+      const added = new Map<string, number>();
+      const before = new Map<string, number>();
+      for (const accountId of accounts) {
+        const now = [...(await this.ctx.api.activities.getAll(accountId))] as ExistingActivityLike[];
+        const count = (list: ExistingActivityLike[]) => {
+          const m = new Map<string, number>();
+          for (const e of list) m.set(`${accountId}|${contentKey(e)}`, (m.get(`${accountId}|${contentKey(e)}`) ?? 0) + 1);
+          return m;
+        };
+        const was = count(baseline.get(accountId)!);
+        for (const [k, n] of count(now)) {
+          added.set(k, Math.max(0, n - (was.get(k) ?? 0)));
+          before.set(k, was.get(k) ?? 0);
+        }
+        this.existing.set(accountId, now);
       }
-      this.existing.set(accountId, now);
+      return { added, before };
+    };
+    const missing = (added: Map<string, number>) => {
+      const left = new Map(added);
+      let n = 0;
+      for (const a of sent) {
+        const k = `${a.accountId}|${contentKey(a)}`;
+        if ((left.get(k) ?? 0) > 0) left.set(k, left.get(k)! - 1);
+        else n++;
+      }
+      return n;
+    };
+    let { added, before } = await read();
+    // The host finishes a write it had queued after the client is gone: look again before giving up.
+    if (strict) {
+      for (const ms of RECHECK_AFTER_LOST_MS) {
+        if (missing(added) === 0) break;
+        await this.sleep(ms);
+        ({ added, before } = await read());
+      }
     }
     let any = false;
     let unsaved = 0;

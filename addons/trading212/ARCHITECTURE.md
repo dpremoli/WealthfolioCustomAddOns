@@ -205,8 +205,14 @@ server's own limits are always shorter than the browser's, so a browser timeout 
 budget, shared by everything made through it: 120 s of waiting (calls other than `storage` stop at 90 s,
 which keeps 30 s for saving the results), in steps of 1, 2, 4, 8, then 15 s, counted per call. Calls that
 fail together share one wait (`getImportedRefs` reads 32 keys at once); a wait is charged its real
-length, at most 60 s, so a throttled background tab stays inside the budget; the budget starts again
-when a drop comes more than 5 minutes after the last wait; a call that timed out is repeated once only.
+length (never less than asked for, at most 60 s), so a throttled background tab stays inside the budget
+and a clock set back hands nothing back; the budget starts again when a call fails for the first time more
+than 5 minutes after the last wait (a call whose own attempts are slow does not start it again); a call
+that timed out is repeated once only.
+
+This is the budget for calls to **Wealthfolio**, about 90 s in total. Requests to **Trading 212** are not
+part of it: `brokeredRequest` repeats a transport error three times, after 2, 4 and 8 s, so a lost
+connection there is tried for about 14 s before the sync fails.
 `runSyncAll` makes one budget for the sync, and `useSync` another one for saving the activity feed. The
 pages and `use-config.ts` do not wrap: nested wrappers would multiply the retries, and a failed save in
 Settings should show at once. In the sandbox `ctx.api` is a callable Proxy that cannot be spread or
@@ -218,7 +224,7 @@ listed, so the wrappers are made with `Object.create` and everything not wrapped
 | `storage.get`, `set`, `delete` | Repeated with the same arguments |
 | `snapshots.save` | Repeated: same account, same holdings, dated the day it is saved |
 | `network.request` | Not wrapped: `brokeredRequest` already retries it |
-| `activities.import` | **Never sent again.** The importer reads the account and records only the rows it now holds more of than before the call (`settleByReading`, strict); if any row is missing it throws, so nothing is recorded, the watermark stays and the next sync counts what the account holds |
+| `activities.import` | **Never sent again.** The importer reads the account and records only the rows it now holds more of than before the call (`settleByReading`, strict); if any row is missing it reads again after 1 s and after 3 s more (the host finishes a queued write after the client is gone), and only then throws, so nothing is recorded, the watermark stays and the next sync counts what the account holds |
 | `checkImport` | Throws at once (it is not a refusal of any row, so the call is not halved) |
 | `saveMany`, `linkTransfer`, `unlinkTransfer`, `accounts.create`, `spending.saveRule`, `rerunRules`, anything else | Never repeated by the wrapper. The existing handling stays: caught and logged, or the account fails and the next sync looks again |
 
@@ -227,6 +233,10 @@ one would be recorded as imported and never imported again. It cannot tell two w
 writer adding an identical row to the same account in that moment (or two syncs of one account at once,
 which a lock between tabs does not cover) would make an unsaved row look stored. The refused-rows list is
 not used for these rows: it keeps 300 entries and a call can carry 1,000.
+
+An import the server **answers** with an error (a 5xx from the server or a gateway) is a different case:
+it is not a lost connection, so the importer halves the batch and sends it again as it always did. If the
+server had stored part of the batch before it failed, the halves can add rows twice; that is not changed here.
 
 ### Tracking modes (HOLDINGS vs TRANSACTIONS)
 
@@ -420,7 +430,11 @@ backfills card history via the windowed CSV export, and incremental syncs top it
 recent window (`fetchCardActivities`, deduped via `importedRefs`). `startCardRefresh` decides at the **start** of
 a sync, once, whether a refresh is due (the 3 h rule) and, for a top-up, asks Trading 212 for the
 export then (before `syncHoldings`, or right after `getSyncState` for an incremental TRANSACTIONS sync);
-the card step reads it after the rest of the account is synced. The instant taken just before the request is
+the card step reads it after the rest of the account is synced. A top-up window starts at the beginning of the
+previous UTC day before the watermark, not at the watermark: the importer matches a card row to the account's by
+day, type, amount and currency, and counts the recorded rows of the window first, so a second identical purchase
+the same day is only seen as new if the first is in the window as well. Rows seen again are recognised
+through the ledger and not imported again. The instant taken just before the request is
 the end of the newest window and the new `cardLastSync`, in the first card walk too, so nothing in between
 falls into a gap. `cardLastSync` is written only by the card step, so an account that fails in its main
 part leaves it alone, and the export it asked for stays unread in Trading 212's list. A request answered with
@@ -655,8 +669,14 @@ versions must match or packaging refuses. The bundle imports only host-provided 
   `French transaction tax` go into `fee`; any other charge column would make Wealthfolio's derived
   total differ from Trading 212's.
 - **Two connections for the same Trading 212 account** syncing side by side share its rate limits
-  and its card account. That is possible without the add-on, and a lock between tabs does not cover it.
+  and its card account. That was possible before this change too, and a lock between tabs does not cover it.
   It is also a second writer for the strict settling after a lost `import` (see above).
+- **An import answered with a 5xx** is halved and sent again (see "A dropped connection"). Only a
+  connection the browser reports as lost is settled by reading the account; a gateway error after the
+  server stored some rows can still save those rows twice.
+- **A card row lost before 2.8.2** (a second identical purchase the same day, after a refresh in between)
+  is in the ledger although the account never held it, so the wider window does not bring it back. A
+  Reset (which forgets the ledger) should, and was not tried; adding it by hand does.
 - **A long outage** (more than about 90 s in total) still fails the account; its result is saved if the
   connection returns within the last 30 s of the budget. A failed account shows 0 imported even if some
   rows were saved.

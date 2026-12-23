@@ -91,7 +91,7 @@ export interface ImportOptions {
 export class ActivityImporter {
   private readonly existing = new Map<string, ExistingActivityLike[]>();
   private readonly cardAccounts: Set<string>;
-  /** When the last import call that wrote rows returned (ms), 0 when none did. */
+  /** When the last call that wrote rows (an import, a delete) returned (ms), 0 when none did. */
   lastWriteAt = 0;
 
   constructor(
@@ -145,6 +145,8 @@ export class ActivityImporter {
     // No error and nothing deleted is no success either.
     if (gone.length === 0) throw new Error("Wealthfolio answered without deleting any of the rows");
     for (const accountId of this.existing.keys()) this.forget(accountId, gone);
+    // The delete sets off a recalculation: the check against Trading 212 has to wait for it.
+    this.lastWriteAt = Date.now();
     return gone.length;
   }
 

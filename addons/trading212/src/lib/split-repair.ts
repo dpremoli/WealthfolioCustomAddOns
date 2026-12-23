@@ -516,8 +516,14 @@ export async function healSplitRatios(
   const bad = minorUnitSplits(rows).filter((b) => b.row.id);
   if (bad.length === 0) return 0;
   type Bad = (typeof bad)[number];
-  const what = (b: Bad) =>
-    `${b.row.assetSymbol} split of ${day(b.row.date)}: Wealthfolio stored a ratio of ${fmt(num(b.row.amount))} for ${fmt(b.ratio)} (it was sent in pence)`;
+  // Worded now: the host may patch the row objects we hold when it saves, and the text says what was stored.
+  const said = new Map(
+    bad.map((b) => [
+      b,
+      `${b.row.assetSymbol} split of ${day(b.row.date)}: Wealthfolio stored a ratio of ${fmt(num(b.row.amount))} for ${fmt(b.ratio)} (it was sent in pence)`,
+    ]),
+  );
+  const what = (b: Bad) => said.get(b)!;
   const heldRight = (b: Bad) =>
     rows.some(
       (r) =>
@@ -531,7 +537,13 @@ export async function healSplitRatios(
   const failed = (b: Bad, reason: string) => log.push(`Could not fix the ${what(b)}: ${reason}.`);
   let fixed = 0;
 
-  const duplicates = bad.filter(heldRight);
+  // Several wrong rows for one symbol, day and ratio (and no right one) would apply the split once
+  // each: keep the first and delete the other copies, like a wrong row that has a right one stored.
+  const group = (b: Bad) => `${b.row.assetSymbol}|${day(b.row.date)}|${b.ratio}`;
+  const groups = new Set<string>();
+  const copy = (b: Bad) => groups.size === groups.add(group(b)).size;
+  const duplicates = bad.filter((b) => heldRight(b) || copy(b));
+  const blocked = new Set<string>();
   if (duplicates.length > 0) {
     try {
       await importer.deleteRows(duplicates.map((b) => b.row.id as string));
@@ -540,11 +552,15 @@ export async function healSplitRatios(
         fixed++;
       }
     } catch (e) {
-      for (const b of duplicates) failed(b, e instanceof Error ? e.message : String(e));
+      // The kept row of a group stays as it is: patched beside its copies it would be one split too many.
+      for (const b of duplicates) {
+        failed(b, e instanceof Error ? e.message : String(e));
+        blocked.add(group(b));
+      }
     }
   }
 
-  const toPatch = bad.filter((b) => !duplicates.includes(b));
+  const toPatch = bad.filter((b) => !duplicates.includes(b) && !blocked.has(group(b)));
   const { saved, unsaved } = await saveUpdates(
     (req) => ctx.api.activities.saveMany(req),
     toPatch.map((b) => ({
@@ -559,8 +575,8 @@ export async function healSplitRatios(
   );
   for (const b of toPatch) {
     if (!saved.has(b.row.id as string)) continue;
-    b.row.amount = b.ratio;
     fixedOne(b);
+    b.row.amount = b.ratio;
     fixed++;
   }
   for (const u of unsaved) failed(toPatch.find((b) => b.row.id === u.update.id)!, u.reason);

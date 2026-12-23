@@ -1312,6 +1312,57 @@ describe("useSync — corporate actions and currency conversions in a backfill",
   });
 });
 
+describe("useSync — a penny-rate fix is followed by a check that waits for the recalculation", () => {
+  it("reports the check as not settled when the sync fixed a trade's rate (no events API here, so it cannot wait)", async () => {
+    net(async (url: string) => {
+      const u = String(url);
+      if (u.includes("account/summary")) return jsonResponse({ id: 1, currency: "EUR", cash: { availableToTrade: 250 } });
+      if (u.includes("/positions")) return jsonResponse([]);
+      return jsonResponse({ items: [], nextPagePath: null });
+    });
+    const stored = { id: "rr-1", activityType: "BUY", date: "2024-10-15T10:00:00.000Z", currency: "GBP", fxRate: 0.0119762 };
+    const { ctx, storage } = makeCtx({
+      syncStates: { c1: { lastSync: "2026-01-01T00:00:00.000Z", importedRefs: [], verification: { ok: false, mismatches: ["x"], positions: 0, checkedAt: "2026-01-01T00:00:00.000Z", settled: true } } as never },
+      existingAccounts: [{ id: "acc-1", providerAccountId: "", currency: "EUR" } as never],
+      existingActivities: [stored],
+      holdings: [{ holdingType: "cash", quantity: 250, localCurrency: "EUR" }],
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (ctx.api as any).exchangeRates = { getAll: async () => [{ fromCurrency: "GBP", toCurrency: "EUR", rate: 1.17 }] };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { result } = renderHook(() => useSync(ctx as any));
+    await act(async () => {
+      await result.current.syncAll();
+    });
+    const r = result.current.results!.perAccount[0];
+    expect(r.log?.join("\n")).toMatch(/Fixed the exchange rate of 1 trade priced in pence/);
+    expect(r.verification?.settled).toBe(false);
+    expect(JSON.parse(storage.get("t212_sync_c1")!).verification.settled).toBe(false);
+  });
+
+  it("stays settled when nothing was written", async () => {
+    net(async (url: string) => {
+      const u = String(url);
+      if (u.includes("account/summary")) return jsonResponse({ id: 1, currency: "EUR", cash: { availableToTrade: 250 } });
+      if (u.includes("/positions")) return jsonResponse([]);
+      return jsonResponse({ items: [], nextPagePath: null });
+    });
+    const { ctx } = makeCtx({
+      syncStates: { c1: { lastSync: "2026-01-01T00:00:00.000Z", importedRefs: [], verification: { ok: false, mismatches: ["x"], positions: 0, checkedAt: "2026-01-01T00:00:00.000Z", settled: true } } as never },
+      existingAccounts: [{ id: "acc-1", providerAccountId: "", currency: "EUR" } as never],
+      holdings: [{ holdingType: "cash", quantity: 250, localCurrency: "EUR" }],
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (ctx.api as any).exchangeRates = { getAll: async () => [{ fromCurrency: "GBP", toCurrency: "EUR", rate: 1.17 }] };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { result } = renderHook(() => useSync(ctx as any));
+    await act(async () => {
+      await result.current.syncAll();
+    });
+    expect(result.current.results!.perAccount[0].verification?.settled).toBe(true);
+  });
+});
+
 describe("useSync — monthly interest totals", () => {
   it("folds a finished month's daily interest into one row during the backfill", async () => {
     const row = (day: string, amount: string, id: string) =>

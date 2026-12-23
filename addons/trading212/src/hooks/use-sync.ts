@@ -787,7 +787,9 @@ async function syncOne(
     await healSplitRatios(ctx, importer, accountId, log);
     // Trades priced in pence before 2.6.5 kept a rate per penny: put their rate right.
     if (account?.currency) {
-      await healPennyRates(ctx, (await importer.existingIn(accountId)) as StoredTrade[], accountId, account.currency, log);
+      const fixed = await healPennyRates(ctx, (await importer.existingIn(accountId)) as StoredTrade[], accountId, account.currency, log);
+      // Fixed rates set off a recalculation: the check against Trading 212 has to wait for it.
+      if (fixed > 0) importer.lastWriteAt = Date.now();
     }
     const { lastSync: since, backfillCheckpoint, backfillStartedAt } = await getSyncState(ctx, conn.id);
     const syncStartedAt = new Date().toISOString();

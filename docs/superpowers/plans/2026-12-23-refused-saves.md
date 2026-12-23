@@ -37,7 +37,8 @@ Includes Task 12 of `2026-12-23-ci-and-ship-it.md` (the fake host's last differe
 | Trading 212 `use-sync.ts`, two deletes | Fix: ignores `errors`, logs "deleted"; the second can then fund the same card rows twice |
 | Trading 212 `healSplitRatios` | Fix: adds a split, then ignores a refused delete and logs "Fixed" with both stored |
 | Trading 212 `use-config.ts` (repair delete) | Leave: best effort, claims nothing |
-| Trading 212 `clearAccountData`, `cash-isa-refs.ts`; Payslips; kit `move-match.ts` | Leave: each checks `errors` and treats the call as one unit. Calls that must stay together (linked pairs, update plus delete) are all here; none may use the retrying helper |
+| Trading 212 `clearAccountData` | Fix: deleted in chunks of 100, so the two legs of a linked pair in different chunks made the second call name a row the first had deleted, and all of it was refused with the account half deleted. One call now (2,000 rows took 1.4 s on the real host); it still checks `errors` and throws |
+| Trading 212 `cash-isa-refs.ts`; Payslips; kit `move-match.ts` | Leave: each checks `errors` and treats the call as one unit. Calls that must stay together (linked pairs, update plus delete) are all here; none may use the retrying helper |
 
 ## Tasks
 
@@ -144,7 +145,13 @@ the log and the CSV notes. `stripRefTags` with one refused row cleans the others
   `importer.lastWriteAt`, so the check against Trading 212 waits for the recalculation, as it does today.
   If the account already holds the right split too (same symbol and day, amount within 1e-3 of the ratio; an earlier
   version's refused delete leaves this), delete the wrong row with `deleteRows` instead: patching it would apply the
-  split twice. Catch a refusal and log it.
+  split twice. Catch a refusal and log it. Several wrong rows for the same symbol, day and ratio with no right one
+  are the same case: keep and patch the first, delete the others the same way, and if that delete is refused patch
+  none of that group, so it never ends with two right ones. Log what was stored before the amount is changed.
+- `deleteRows` and a `healPennyRates` that fixed something (in `syncOne`) also set `importer.lastWriteAt`, for the
+  same reason. The only other reader is `fundExistingCardRows`, which reloads both accounts when it is not 0: an
+  extra reload only re-reads what the host holds.
+- `clearAccountData` deletes in one call, like `deleteRows` (see the callers table).
 - `ActivityImporter.deleteRows(ids): Promise<number>`: **one** call, no chunks, so two legs of a pair cannot fall into
   different calls. Throw if `errors` is not empty; otherwise forget every id in the answer's `deleted`, in every
   account it has read, and return how many there were. Both deletes in `fundExistingCardRows` use it, and log that

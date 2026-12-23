@@ -127,6 +127,16 @@ describe("ActivityImporter.deleteRows", () => {
     expect(wf.rows("card")).toHaveLength(0);
   });
 
+  it("marks a write only when it deleted something, so the check against Trading 212 waits for the recalculation", async () => {
+    const { importer, outId } = await linkedPair();
+    expect(importer.lastWriteAt).toBe(0);
+    await expect(importer.deleteRows([outId, "not-a-row"])).rejects.toThrow();
+    await importer.deleteRows([]);
+    expect(importer.lastWriteAt).toBe(0);
+    await importer.deleteRows([outId]);
+    expect(importer.lastWriteAt).not.toBe(0);
+  });
+
   it("throws, forgets nothing and deletes nothing when Wealthfolio refuses", async () => {
     const { wf, importer, outId } = await linkedPair();
     const before = wf.rows().length;

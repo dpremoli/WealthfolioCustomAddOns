@@ -625,6 +625,8 @@ describe("splits stored at a hundredth of their ratio (sent in pence before 2.6.
     expect(splitRows()).toMatchObject([{ id: idBefore, amount: 0.96, currency: "GBP", comment: "Stock split: 0.99155313 → 0.951891 shares" }]);
     expect(splitRows()[0]!.date.toISOString()).toBe("2024-02-01T07:00:00.000Z");
     expect(log.join("\n")).toContain("Fixed the RKT split of 2024-02-01");
+    // The log says what was stored and what it should have been, not the new amount twice.
+    expect(log.join("\n")).toContain("0.0096 for 0.96");
     // The check against Trading 212 has to wait for the recalculation.
     expect(importer.lastWriteAt).not.toBe(0);
     // Nothing left to fix.
@@ -673,6 +675,37 @@ describe("splits stored at a hundredth of their ratio (sent in pence before 2.6.
     expect(splitRows()).toMatchObject([{ id: right.id, amount: 0.96 }]);
     expect(rkt()).toBeCloseTo(0.951891, 6);
     expect(log.join("\n")).toContain("Fixed the RKT split of 2024-02-01");
+  });
+
+  it("keeps and patches one of several wrong copies of the same split, and deletes the others", async () => {
+    // Patching every copy would apply the split twice (100 shares become 92.16, not 96).
+    const { wf, rkt, splitRows } = await oldReckitt([splitRkt("s-a"), splitRkt("s-b")]);
+    expect(splitRows()).toHaveLength(2);
+
+    const log: string[] = [];
+    await healSplitRatios(wf.ctx, new ActivityImporter(wf.ctx), "inv", log);
+    expect(splitRows()).toMatchObject([{ amount: 0.96 }]);
+    expect(rkt()).toBeCloseTo(0.951891, 6);
+    // Nothing left to fix.
+    expect(await healSplitRatios(wf.ctx, new ActivityImporter(wf.ctx), "inv", [])).toBe(0);
+  });
+
+  it("patches neither copy when the delete of the extra one is refused, so it never ends with two right ones", async () => {
+    const { wf, rkt, splitRows } = await oldReckitt([splitRkt("s-a"), splitRkt("s-b")]);
+    const real = wf.ctx.api.activities.saveMany;
+    wf.ctx.api.activities.saveMany = async (req) =>
+      req.deleteIds?.length
+        ? { created: [], updated: [], deleted: [], createdMappings: [], errors: [{ id: req.deleteIds[0], action: "delete", message: "Activity error: refused" }] }
+        : real(req);
+    const importer = new ActivityImporter(wf.ctx);
+
+    const log: string[] = [];
+    expect(await healSplitRatios(wf.ctx, importer, "inv", log)).toBe(0);
+    expect(splitRows().map((r) => r.amount)).toEqual([0.0096, 0.0096]);
+    expect(rkt()).toBeLessThan(0.01);
+    expect(log.join("\n")).not.toMatch(/Fixed/);
+    expect(log.join("\n")).toMatch(/Could not fix the RKT split of 2024-02-01.*refused/);
+    expect(importer.lastWriteAt).toBe(0);
   });
 
   it("logs a refused delete of the wrong row, without a fix and without throwing", async () => {

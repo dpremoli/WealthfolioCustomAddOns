@@ -66,6 +66,14 @@ Releasing: `pnpm bump <addon> <patch|minor|major>` and merge to main — `releas
 every add-on whose `<addon>-v<version>` tag is missing (see `tooling/release-plan.mjs`). Bump in
 the same PR as any user-facing add-on change you want shipped.
 
+Installing a released add-on into the user's own Wealthfolio is `pnpm install:live` (stage 9 of `ship-it`):
+- The host rewrites `manifest.json` on install (detected permissions, `approvedHosts`, `installedAt`, `source`,
+  `enabled`) and checks the package, so the script takes the files from a throwaway container of the same
+  image, never from the release zip. The host reads add-on files from disk on every load: a swapped folder
+  needs no restart, only a reload of open tabs.
+- Uninstalling through the API deletes the add-on's saved storage (an importer's ledger, say): never
+  uninstall to update.
+
 Check before pushing: `pnpm check` (type-check, tests, tooling tests, `check:classes`, build, then
 `check:rules`, which reads the built `dist/addon.js` files). A separate
 workflow, `host.yml`, runs `pnpm test:host` on pull requests, weekly on the newest image, and by hand on

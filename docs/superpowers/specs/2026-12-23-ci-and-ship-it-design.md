@@ -286,12 +286,16 @@ model and effort. The full text is in the plan.
 | 6 Fix | `ship-coder` | Sonnet, high | fixes, checked by the reviewer who found them | two rounds without a clean review |
 | 7 Local checks | main session | — | `pnpm check`, and `pnpm test:host` if UI or host calls changed | three trips back to 6, counted with stage 8 |
 | 8 Push, PR, watch CI | main session | — | a green PR | the same three trips |
+| 9 Install | main session | — | after the merge and a green `release.yml`: `pnpm install:live`, `--dry-run` first | the script needs a network host approved in the UI, or fails |
 
 Every loop has a limit, after which the user decides. Anything changed after a review, a merge-conflict
 resolution included, goes back to the reviewer who covers it.
 
 It ends at a green pull request. Merging publishes releases, so the user merges unless they said
-otherwise in this task.
+otherwise in this task. When the merge is done, stage 9 installs the new releases into the user's own
+Wealthfolio with `tooling/install-live.mjs`. That is the one contact with the live container, and it is not part of
+the tests: it calls only the API of a throwaway container, and writes to the live data folder only the add-on
+folders and `backups/`.
 
 ## Decided against
 

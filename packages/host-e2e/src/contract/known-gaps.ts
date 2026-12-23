@@ -28,6 +28,11 @@ export const fakeHostGaps: Record<string, Gap> = {
       "the fake has no manifest, so it answers a call the real host's permission guard refuses",
     fake: { value: { getAll: "answered", getHoldings: "answered" } },
   },
+  "import-links-transfer-pair": {
+    reason:
+      "the real host's import links a TRANSFER_OUT and a TRANSFER_IN of the same day and amount sent in one call; the fake never links on import (a test that needs a pair calls linkTransfer)",
+    fake: { value: { sameCall: false, otherAmount: false, separateCalls: false } },
+  },
   "rules-saved-once": {
     reason: "the fake has no spending API",
     fake: { threw: "ctx.api.spending is missing" },

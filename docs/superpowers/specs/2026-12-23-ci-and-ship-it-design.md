@@ -107,8 +107,8 @@ scenario must give exactly that answer:
 - the recorded wrong answer: the test passes;
 - anything else, including a crash with any other message than a recorded one: the test fails as a new problem.
 
-Seen in the spike, for the fake host before #35 to #37 merged. The first six rows are fixed and have no entry; four gaps
-remain in `known-gaps.ts` (the last four rows):
+Seen in the spike, for the fake host before #35 to #37 merged. The first six rows are fixed and have no entry; five gaps
+remain in `known-gaps.ts` (the last five rows; the fifth was found later, by a scenario for `import`):
 
 | Scenario | Real 3.14.0 | Fake host |
 | --- | --- | --- |
@@ -122,6 +122,7 @@ remain in `known-gaps.ts` (the last four rows):
 | rows skipped when one has a bad date | 1 | 2 |
 | calling a function the manifest doesn't declare | refused | accepted |
 | spending rules | second unchanged sync saves none | no spending API |
+| `import` of a TRANSFER_OUT and a TRANSFER_IN of the same day and amount, in one call | links them (not when sent in two calls, nor with different amounts) | never links; a test that needs a pair calls `linkTransfer` |
 
 ### B. Smoke and UI checks in the real host (PR 2)
 
@@ -327,5 +328,6 @@ otherwise in this task.
 - No branch protection: a red PR can still be merged. Requiring `check` and `host` is a repository
   setting only the owner can change.
 - Recorded wrong answers may change when other PRs merge. At the rebase onto #35 to #37 three entries closed
-  (the fake host now answers as the real one) and no other answer changed; seven gaps remained, and four remain
-  after PR 2 closed `link-needs-transfer-types`, `save-many-is-atomic` and `delete-unknown-id`.
+  (the fake host now answers as the real one) and no other answer changed; seven gaps remained, and four remained
+  after PR 2 closed `link-needs-transfer-types`, `save-many-is-atomic` and `delete-unknown-id`. A later scenario,
+  `import-links-transfer-pair`, made it five.

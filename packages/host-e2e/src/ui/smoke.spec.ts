@@ -4,7 +4,8 @@ import { ADDONS, markers, pageKey, pages } from "./pages";
 import { openPage } from "./open";
 
 // Every route of every add-on, empty, in the real host: one heading, no page error and no console
-// error that names the add-on. A host of its own, never seeded: `audit.spec.ts` has the filled pages.
+// error that names the add-on or comes from its own code. A host of its own, never seeded: `audit.spec.ts`
+// has the filled pages.
 //
 // Measured on the pinned host (3.14.0) with the browser in a Docker Playwright server: this file takes
 // about 35 s for its 11 pages, `audit.spec.ts` about 2.5 min, and both together, side by side on two
@@ -31,8 +32,10 @@ test("every page shows one heading and logs no error of its own", async ({ brows
       if (m.type() !== "error") return;
       const text = m.text();
       if (HOST_NOISE.some((re) => re.test(text) || re.test(m.location().url))) return;
-      // "Names the add-on": its id is in the message or in the script that logged it.
-      if (current && (text.includes(current) || m.location().url.includes(current)))
+      // The add-on's: the message names it (the host logs "Addon <id> ..."), or its own code logged it. The host
+      // loads that code from `blob:` URLs (`blob:null/<uuid>`), so the script address never holds the id, and
+      // the host's own code comes from `http(s)://.../assets/`.
+      if (current && (text.includes(current) || m.location().url.startsWith("blob:")))
         errors.push(`console error: ${text}`);
     });
 

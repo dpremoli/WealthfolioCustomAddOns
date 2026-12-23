@@ -22,6 +22,15 @@ let axeSource: string | undefined;
 const axe = () =>
   (axeSource ??= readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.min.js"), "utf8"));
 
+/**
+ * What axe could not decide about contrast (its `incomplete` list), counted by axe's reason for it (`bgGradient`,
+ * `imgNode`, `elmPartiallyObscured`…). On the real pages this is 0 to 37 elements per look, 176 over the 44 looks of
+ * `audit.spec.ts` on 3.14.0: table cells, badges and chart labels that sit over a gradient or an image, or are
+ * partly covered by another element. That is too many, and too much the same sort of thing, to list as findings,
+ * so the caller logs the count and a person looks at the screenshots.
+ */
+export type Undecided = Record<string, number>;
+
 interface Own {
   scroll: string[];
   cutOff: string[];
@@ -32,29 +41,39 @@ interface Own {
  * Looks at the page the way `DESIGN.md` asks: no sideways scrolling, no cut-off text, text contrast
  * of 4.5:1, every button and switch named, every visible input labelled. Contrast and names are
  * axe-core's. A cut-off, a label that is only a placeholder (axe accepts one, `DESIGN.md` does not)
- * and the page's width are our own.
+ * and the page's width are our own. Contrast that axe cannot decide is not a finding: it is added to `undecided`.
  */
-export async function audit(frame: Frame): Promise<Finding[]> {
+export async function audit(frame: Frame, undecided?: Undecided): Promise<Finding[]> {
   // The same frame is audited at several widths: inject once.
   if (!(await frame.evaluate(() => "axe" in window))) await frame.evaluate(axe());
 
-  const violations = await frame.evaluate(async (rules) => {
+  const { violations, incomplete } = await frame.evaluate(async (rules) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const result = await (window as any).axe.run(document, {
       runOnly: { type: "rule", values: rules },
-      resultTypes: ["violations"],
+      resultTypes: ["violations", "incomplete"],
     });
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    return result.violations.flatMap((v: any) =>
+    return {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      v.nodes.map((n: any) => ({
-        rule: v.id as string,
-        html: String(n.html).slice(0, 110),
-        ratio: n.any?.[0]?.data?.contrastRatio as number | undefined,
-        needed: n.any?.[0]?.data?.expectedContrastRatio as string | undefined,
-      }))
-    );
+      violations: result.violations.flatMap((v: any) =>
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        v.nodes.map((n: any) => ({
+          rule: v.id as string,
+          html: String(n.html).slice(0, 110),
+          ratio: n.any?.[0]?.data?.contrastRatio as number | undefined,
+          needed: n.any?.[0]?.data?.expectedContrastRatio as string | undefined,
+        }))
+      ),
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      incomplete: result.incomplete.flatMap((v: any) =>
+        v.id !== "color-contrast"
+          ? []
+          : // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            v.nodes.map((n: any) => String(n.any?.[0]?.data?.messageKey ?? "unknown"))
+      ) as string[],
+    };
   }, Object.keys(AXE_RULES));
+  if (undecided) for (const why of incomplete) undecided[why] = (undecided[why] ?? 0) + 1;
 
   const own = await frame.evaluate((): Own => {
     const out: Own = { scroll: [], cutOff: [], noLabel: [] };

@@ -2,8 +2,8 @@ import { mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Frame, type Page } from "@playwright/test";
 import { useHost } from "../fixtures";
-import { audit, type Check, type Finding } from "./audit";
-import { openPage, setTheme } from "./open";
+import { audit, type Check, type Finding, type Undecided } from "./audit";
+import { openPage, setTheme, themeProblem } from "./open";
 import { ADDONS, markers, pageKey, pages, type PageRef } from "./pages";
 import { fillPage, seed } from "./seeds";
 import { uiKnownIssues } from "./ui-known-issues";
@@ -28,6 +28,7 @@ const FAULTS = `<!doctype html><html lang="en"><head><meta charset="utf-8"><titl
   <div style="width:600px;height:10px"></div>
   <div style="width:60px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">A very long account name</div>
   <p style="color:#aaa">Pale grey text on white</p>
+  <p style="background:linear-gradient(#fff,#eee)">Text over a gradient</p>
   <button><svg width="16" height="16" aria-hidden="true"></svg></button>
   <input placeholder="Search accounts">
 </body></html>`;
@@ -60,8 +61,15 @@ test("the audit reports one finding of each kind on a page of deliberate faults,
     JSON.stringify(faults)
   ).toEqual({ "sideways-scroll": 1, "cut-off-text": 1, contrast: 1, "no-name": 1, "no-label": 1 });
 
+  // Contrast axe cannot decide is no finding: it is counted, by axe's reason.
+  const undecided: Undecided = {};
+  await audit(page.mainFrame(), undecided);
+  expect(undecided, "contrast axe could not decide on the faults page").toEqual({ bgGradient: 1 });
+
   await page.setContent(CLEAN);
-  expect(await audit(page.mainFrame())).toEqual([]);
+  const none: Undecided = {};
+  expect(await audit(page.mainFrame(), none)).toEqual([]);
+  expect(none).toEqual({});
 });
 
 interface Look {
@@ -70,14 +78,23 @@ interface Look {
   theme: "light" | "dark";
 }
 
+// Pages that failed to open, before the run stops and reports what it has: every page failing at 15 s each,
+// 33 opens, would take 8 minutes and report nothing if the limit came first.
+const MAX_UNOPENED = 3;
+
 test("every page keeps the design rules", async ({ browser }) => {
-  test.setTimeout(10 * 60_000);
+  // About 2 to 2.5 minutes when it passes; the job (host.yml) has 10, which is for installing and pulling too.
+  test.setTimeout(6 * 60_000);
   mkdirSync(SCREENS, { recursive: true });
   for (const addon of ADDONS) await host().installAddon(addon);
 
   const context = await browser.newContext({ timezoneId: "Europe/London", viewport: { width: 360, height: 800 } });
   const problems: string[] = [];
   const accepted = new Set<string>();
+  const unopened = new Set<string>();
+  const stopped = () => unopened.size >= MAX_UNOPENED;
+  // Contrast axe could not decide, over every look (see `Undecided`): logged at the end, not a finding.
+  const undecided: Undecided = {};
 
   const record = (p: PageRef, look: Look, findings: Finding[]) => {
     for (const f of findings) {
@@ -97,12 +114,25 @@ test("every page keeps the design rules", async ({ browser }) => {
       return;
     }
     const t0 = Date.now();
+    let frame: Frame;
     try {
-      const frame = await openPage(page, host(), p, marker);
-      if (process.env.WF_E2E_TIMING) console.log(`${pageKey(p)} ${l.state} opened in ${Date.now() - t0} ms`);
+      frame = await openPage(page, host(), p, marker);
+    } catch (error) {
+      unopened.add(pageKey(p));
+      problems.push(`${pageKey(p)} (${l.state}, ${l.width}px, ${l.theme}): ${error instanceof Error ? error.message : error}`);
+      return;
+    }
+    if (process.env.WF_E2E_TIMING) console.log(`${pageKey(p)} ${l.state} opened in ${Date.now() - t0} ms`);
+    try {
+      // A page that shows the wrong theme would be judged by the wrong colours, so it is not audited.
+      const wrongTheme = await themeProblem(frame, l.theme);
+      if (wrongTheme) {
+        problems.push(`${pageKey(p)} (${l.state}, ${l.width}px, ${l.theme}): ${wrongTheme}`);
+        return;
+      }
       if (l.state === "filled") await fillPage(frame, p);
       await page.setViewportSize({ width: l.width, height: 800 });
-      record(p, l, await audit(frame));
+      record(p, l, await audit(frame, undecided));
       if (screenshot) await shoot(page, frame, p, l);
       return frame;
     } catch (error) {
@@ -115,32 +145,49 @@ test("every page keeps the design rules", async ({ browser }) => {
 
     // Empty, before anything is seeded.
     await setTheme(host(), "light");
-    for (const p of pages) await look(page, p, { state: "empty", width: 360, theme: "light" }, false);
+    for (const p of pages) {
+      if (stopped()) break;
+      await look(page, p, { state: "empty", width: 360, theme: "light" }, false);
+    }
 
-    for (const addon of ADDONS) await seed(host(), addon);
+    if (!stopped()) for (const addon of ADDONS) await seed(host(), addon);
 
     // Filled: light at 360px, then the same open page at 1280px (resizing needs no reload), then dark.
     for (const p of pages) {
+      if (stopped()) break;
       const frame = await look(page, p, { state: "filled", width: 360, theme: "light" }, true);
       if (!frame) continue;
       await page.setViewportSize({ width: 1280, height: 800 });
       await page.waitForTimeout(150);
       const wide: Look = { state: "filled", width: 1280, theme: "light" };
       try {
-        record(p, wide, await audit(frame));
+        record(p, wide, await audit(frame, undecided));
         await shoot(page, frame, p, wide);
       } catch (error) {
         problems.push(`${pageKey(p)} (filled, 1280px, light): ${error instanceof Error ? error.message : error}`);
       }
     }
     await setTheme(host(), "dark");
-    for (const p of pages) await look(page, p, { state: "filled", width: 360, theme: "dark" }, true);
+    for (const p of pages) {
+      if (stopped()) break;
+      await look(page, p, { state: "filled", width: 360, theme: "dark" }, true);
+    }
   } finally {
     await context.close();
   }
 
-  for (const key of Object.keys(uiKnownIssues)) {
-    if (!accepted.has(key)) problems.push(`known issue that no longer occurs, delete it from ui-known-issues.ts: ${key}`);
+  const reasons = Object.entries(undecided).map(([why, n]) => `${why} ${n}`).join(", ");
+  console.log(`axe could not decide the contrast of ${Object.values(undecided).reduce((a, b) => a + b, 0)} elements${reasons ? ` (${reasons})` : ""}`);
+
+  if (stopped()) {
+    // Pages never looked at would all show up as "known issue that no longer occurs".
+    problems.unshift(
+      `stopped early: ${unopened.size} pages failed to open (${[...unopened].join(", ")}); the rest were not looked at, so these are the findings so far`
+    );
+  } else {
+    for (const key of Object.keys(uiKnownIssues)) {
+      if (!accepted.has(key)) problems.push(`known issue that no longer occurs, delete it from ui-known-issues.ts: ${key}`);
+    }
   }
   expect(problems, "findings of the page checks").toEqual([]);
 });

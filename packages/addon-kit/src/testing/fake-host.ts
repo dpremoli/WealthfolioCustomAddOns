@@ -1,6 +1,7 @@
 /**
- * A fake Wealthfolio 3.11 host for end-to-end tests of the add-on: it behaves where the real host
- * does, and only counts what it actually stores. What it reproduces (each learned the hard way, see
+ * A fake Wealthfolio host for end-to-end tests of the add-on, as of 3.14 (3.11.0 differs in a few
+ * places; the CI spec lists them): it behaves where the real host does, and only counts what it
+ * actually stores. What it reproduces (each learned the hard way, see
  * the host's `activities_service.rs` and storage API):
  *
  * - `checkImport` returns the rows in order with a **new random id on every row**, fills in the
@@ -32,9 +33,14 @@
  *   pair (`saveMany` `deleteIds`) deletes the other leg too** (both come back in `deleted`), and
  *   changing a linked leg's type is refused: unlink first (`activities/repository.rs`). `linkTransfer`
  *   needs one TRANSFER_OUT and one TRANSFER_IN.
- * - **`saveMany` stores all of a call or none** (Wealthfolio 3.14): an unknown update or delete id, or a
- *   linked OUT changed to WITHDRAWAL / IN to DEPOSIT, is an entry in `errors` (nothing stored); any
- *   other type change of a linked leg throws "The operation could not be completed."
+ * - **`saveMany` stores all of a call or none** (Wealthfolio 3.14): an unknown update or delete id, an
+ *   invalid `activityDate`, or a linked OUT changed to WITHDRAWAL / IN to DEPOSIT, is an entry in
+ *   `errors` (nothing stored); an unknown `activityType`, or any other type change of a linked leg,
+ *   throws "The operation could not be completed." A valid new `activityDate` is stored like an
+ *   imported one (a plain day at midnight UTC, a time as sent, an offset converted to UTC).
+ *
+ * Where it is known to differ from the real host (`known-gaps.ts` in `packages/host-e2e`): `import`
+ * never links a matching TRANSFER_OUT / TRANSFER_IN pair sent in one call, as the real host does.
  */
 import type { AddonContext, ActivityImport } from "@wealthfolio/addon-sdk";
 import { minorUnit } from "../money";
@@ -83,6 +89,15 @@ export interface FakeAccount {
 
 const CASH_TYPES = new Set(["DEPOSIT", "WITHDRAWAL", "INTEREST", "FEE", "TAX", "CREDIT"]);
 const ASSET_TYPES = new Set(["BUY", "SELL", "DIVIDEND", "SPLIT"]);
+/** The activity types the host knows (the SDK's `ACTIVITY_TYPES`); an update with any other throws. */
+const ACTIVITY_TYPES = new Set([
+  ...ASSET_TYPES,
+  ...CASH_TYPES,
+  "TRANSFER_IN",
+  "TRANSFER_OUT",
+  "ADJUSTMENT",
+  "UNKNOWN",
+]);
 
 let counter = 0;
 const uuid = () => `00000000-0000-4000-8000-${(++counter).toString(16).padStart(12, "0")}`;
@@ -194,8 +209,9 @@ export class FakeWealthfolio {
 
   /**
    * `saveMany` as Wealthfolio 3.14 does it: everything is checked first, then all of the call is
-   * stored or none of it. A refusal is an entry in `errors` (an unknown id, a linked OUT changed to
-   * WITHDRAWAL or IN to DEPOSIT) or a throw that names no row (any other type change of a linked leg).
+   * stored or none of it. A refusal is an entry in `errors` (an unknown id, an invalid date, a linked
+   * OUT changed to WITHDRAWAL or IN to DEPOSIT) or a throw that names no row (an unknown activity type,
+   * any other type change of a linked leg).
    */
   private saveMany(req: { deleteIds?: string[]; updates?: Record<string, unknown>[] }) {
     const errors: { id?: string; action: string; message: string }[] = [];
@@ -207,15 +223,22 @@ export class FakeWealthfolio {
     }
     // Deleting one leg of a linked pair takes the other with it.
     for (const l of this.links) if (l.some((x) => gone.has(x))) l.forEach((x) => gone.add(x));
-    const patches: [StoredActivity, Record<string, unknown>][] = [];
+    const patches: [StoredActivity, Record<string, unknown>, Date | undefined][] = [];
     for (const u of req.updates ?? []) {
       const row = all.find((r) => r.id === u.id);
       if (!row) {
         errors.push({ id: String(u.id), action: "update", message: "Activity not found" });
         continue;
       }
-      patches.push([row, u]);
+      // The date is stored as `import` stores one.
+      const when = u.activityDate === undefined ? undefined : new Date(u.activityDate as string | Date);
+      if (when && Number.isNaN(when.getTime())) {
+        errors.push({ id: row.id, action: "update", message: "Activity error: Invalid data: Invalid date format. Expected ISO 8601/RFC3339 or YYYY-MM-DD" });
+        continue;
+      }
+      patches.push([row, u, when]);
       const type = u.activityType;
+      if (type !== undefined && !ACTIVITY_TYPES.has(String(type))) throw new Error("The operation could not be completed.");
       if (gone.has(row.id) || typeof type !== "string" || type === row.activityType) continue;
       if (!this.links.some((l) => l.includes(row.id))) continue;
       if ((row.activityType === "TRANSFER_OUT" && type === "WITHDRAWAL") || (row.activityType === "TRANSFER_IN" && type === "DEPOSIT")) {
@@ -226,7 +249,8 @@ export class FakeWealthfolio {
     }
     if (errors.length > 0) return { created: [], updated: [], deleted: [], createdMappings: [], errors };
     // An update patches the fields it carries (the host's patch semantics).
-    for (const [row, u] of patches) {
+    for (const [row, u, when] of patches) {
+      if (when) row.date = when;
       if (u.fxRate !== undefined) row.fxRate = num(u.fxRate);
       if (u.amount !== undefined) row.amount = num(u.amount);
       if (u.unitPrice !== undefined) row.unitPrice = num(u.unitPrice);

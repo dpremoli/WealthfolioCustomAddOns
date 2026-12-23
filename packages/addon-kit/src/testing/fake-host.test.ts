@@ -100,6 +100,58 @@ describe("FakeWealthfolio transfer links", () => {
     expect(host.rows("b")[0]).toMatchObject({ comment: "in" });
   });
 
+  it("answers an update with an invalid date in `errors`, and stores nothing of that call", async () => {
+    const { host, out, inn } = await setup(["WITHDRAWAL", "DEPOSIT"]);
+    const good = { id: out.id, accountId: "a", activityType: "WITHDRAWAL", activityDate: "2026-10-30", comment: "good" };
+    for (const activityDate of ["not-a-date", ""]) {
+      const bad = { id: inn.id, accountId: "b", activityType: "DEPOSIT", activityDate, comment: "changed" };
+      const result = await host.ctx.api.activities.saveMany({ updates: [good, bad] as never });
+      expect(result.errors).toEqual([expect.objectContaining({ id: inn.id, action: "update" })]);
+      expect(result.updated).toEqual([]);
+      expect(host.rows("a")[0]).toMatchObject({ comment: "out" });
+      expect(host.rows("b")[0]).toMatchObject({ comment: "in", date: new Date("2026-10-30") });
+    }
+  });
+
+  it("throws for an unknown activity type, and stores nothing of that call", async () => {
+    const { host, out, inn } = await setup(["WITHDRAWAL", "DEPOSIT"]);
+    const good = { id: out.id, accountId: "a", activityType: "WITHDRAWAL", activityDate: "2026-10-30", comment: "good" };
+    for (const activityType of ["NOT_A_TYPE", "deposit", ""]) {
+      const bad = { id: inn.id, accountId: "b", activityType, activityDate: "2026-10-30", comment: "changed" };
+      await expect(host.ctx.api.activities.saveMany({ updates: [good, bad] as never })).rejects.toThrow("The operation could not be completed.");
+      expect(host.rows("a")[0]).toMatchObject({ comment: "out" });
+      expect(host.rows("b")[0]).toMatchObject({ activityType: "DEPOSIT", comment: "in" });
+    }
+    // Every type the SDK lists is known, ADJUSTMENT and UNKNOWN too.
+    for (const activityType of ["ADJUSTMENT", "UNKNOWN"]) {
+      const result = await host.ctx.api.activities.saveMany({
+        updates: [{ id: inn.id, accountId: "b", activityType, activityDate: "2026-10-30", comment: "in" }] as never,
+      });
+      expect(result.errors).toEqual([]);
+      expect(host.rows("b")[0]).toMatchObject({ activityType });
+    }
+  });
+
+  it("stores an update's new date the way an import stores it: UTC, a plain day at midnight", async () => {
+    const { host, inn } = await setup(["WITHDRAWAL", "DEPOSIT"]);
+    for (const [amount, sent, stored] of [
+      [7, "2026-11-02", "2026-11-02T00:00:00.000Z"],
+      [8, "2026-11-03T15:30:00Z", "2026-11-03T15:30:00.000Z"],
+      [9, "2026-11-03T23:30:00-05:00", "2026-11-04T04:30:00.000Z"],
+    ] as const) {
+      const result = await host.ctx.api.activities.saveMany({
+        updates: [{ id: inn.id, accountId: "b", activityType: "DEPOSIT", activityDate: sent, comment: "in" }] as never,
+      });
+      expect(result.errors).toEqual([]);
+      expect(host.rows("b")[0]!.date.toISOString()).toBe(stored);
+      // The same text sent to `import` is stored as the same instant.
+      await host.ctx.api.activities.import([
+        { accountId: "b", activityType: "DEPOSIT", date: sent, amount, currency: "GBP", isValid: true, isDraft: false },
+      ]);
+      expect(host.rows("b").at(-1)!.date.toISOString()).toBe(stored);
+    }
+  });
+
   it("deletes nothing of a call that names a known and an unknown id", async () => {
     const { host, out } = await setup(["WITHDRAWAL", "DEPOSIT"]);
     const result = await host.ctx.api.activities.saveMany({ deleteIds: [out.id, "no-such-activity"] });

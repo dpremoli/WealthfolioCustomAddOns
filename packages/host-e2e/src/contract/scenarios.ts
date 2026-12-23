@@ -177,6 +177,36 @@ const retype = (
   currency: "GBP",
 });
 
+type Saved = Awaited<ReturnType<AddonContext["api"]["activities"]["saveMany"]>>;
+
+/** How a saveMany answer refused, if it did: "errors" for an entry in `errors`, "throws" for a throw. */
+const how = (answer: Saved | "refused") =>
+  answer === "refused" ? "throws" : answer.errors.length > 0 ? "errors" : "accepted";
+
+/**
+ * Two stored deposits, "one" (1) and "two" (2), then one saveMany that sets "one" to 9 and changes "two"
+ * by `other`. Answers how the host took it and what the account holds after.
+ */
+async function updateTwo(ctx: AddonContext, h: Helpers, other: Record<string, unknown>) {
+  const a = await h.account();
+  const date = h.daysAgo(3);
+  await ctx.api.activities.import([cash(a, "DEPOSIT", 1, "one", date), cash(a, "DEPOSIT", 2, "two", date)]);
+  const rows = await ctx.api.activities.getAll(a);
+  const row = (comment: string) => rows.find((r) => r.comment === comment)!;
+  const answer = await h.refused(
+    ctx.api.activities.saveMany({
+      updates: [
+        { ...retype(row("one"), "DEPOSIT", date), amount: 9, comment: "one" },
+        { ...retype(row("two"), "DEPOSIT", date), comment: "two", ...other },
+      ],
+    })
+  );
+  return {
+    how: how(answer),
+    amounts: (await held(ctx.api, a)).map((r) => [r[2], r[1]]),
+  };
+}
+
 /**
  * A made-up payslip: 3,000.00 of pay, taxed `tax`, with `ni` of National Insurance. The page's parser and
  * test helpers are not used (they need Node's zlib, which cannot be bundled for the browser), so the
@@ -429,8 +459,6 @@ export const scenarios: Scenario[] = [
       });
       const p = await unlinkedPair(ctx, h);
       await ctx.api.activities.linkTransfer(p.out.id, p.inn.id);
-      const how = (answer: Awaited<ReturnType<typeof ctx.api.activities.saveMany>> | "refused") =>
-        answer === "refused" ? "throws" : answer.errors.length > 0 ? "errors" : "accepted";
       const toWithdrawal = await h.refused(
         ctx.api.activities.saveMany({ updates: [retype(p.out, "WITHDRAWAL", p.date)] })
       );
@@ -556,6 +584,95 @@ export const scenarios: Scenario[] = [
         ],
       });
       return { errors: result.errors.map((e) => e.action) };
+    },
+  },
+  {
+    id: "update-bad-date",
+    rule: "an update with an invalid date is an entry in `errors` and stores none of the call",
+    expected: {
+      control: { how: "accepted", amounts: [["one", 9], ["two", 2]] },
+      emptyDate: { how: "errors", amounts: [["one", 1], ["two", 2]] },
+      notADate: { how: "errors", amounts: [["one", 1], ["two", 2]] },
+    },
+    async run(ctx, h) {
+      return {
+        // Control: the same call with a valid date goes through.
+        control: await updateTwo(ctx, h, { activityDate: h.daysAgo(5) }),
+        emptyDate: await updateTwo(ctx, h, { activityDate: "" }),
+        notADate: await updateTwo(ctx, h, { activityDate: "not-a-date" }),
+      };
+    },
+  },
+  {
+    id: "update-unknown-type",
+    rule: "an update with an unknown activity type (ADJUSTMENT and UNKNOWN are known) throws and stores none of the call",
+    expected: {
+      control: { how: "accepted", amounts: [["one", 9], ["two", 2]] },
+      adjustment: { how: "accepted", amounts: [["one", 9], ["two", 2]] },
+      notAType: { how: "throws", amounts: [["one", 1], ["two", 2]] },
+      lowerCase: { how: "throws", amounts: [["one", 1], ["two", 2]] },
+    },
+    async run(ctx, h) {
+      return {
+        control: await updateTwo(ctx, h, { activityType: "WITHDRAWAL" }),
+        adjustment: await updateTwo(ctx, h, { activityType: "ADJUSTMENT" }),
+        notAType: await updateTwo(ctx, h, { activityType: "NOT_A_TYPE" }),
+        lowerCase: await updateTwo(ctx, h, { activityType: "deposit" }),
+      };
+    },
+  },
+  {
+    id: "update-date-stored",
+    rule: "an update's new date is stored in UTC: a plain day at midnight, a time as sent, an offset converted",
+    expected: {
+      plainDay: { errors: 0, daysAgo: 7, time: "00:00" },
+      withTime: { errors: 0, daysAgo: 7, time: "15:30" },
+      withOffset: { errors: 0, daysAgo: 6, time: "04:30" },
+    },
+    async run(ctx, h) {
+      const a = await h.account();
+      const date = h.daysAgo(3);
+      await ctx.api.activities.import([cash(a, "DEPOSIT", 1, "one", date)]);
+      const [row] = await ctx.api.activities.getAll(a);
+      const day = h.daysAgo(7);
+      const dateAfter = async (activityDate: string) => {
+        const result = await ctx.api.activities.saveMany({
+          updates: [{ ...retype(row!, "DEPOSIT", activityDate), comment: "one" }],
+        });
+        const [stored] = await ctx.api.activities.getAll(a);
+        const when = new Date(stored!.date as unknown as string);
+        return { errors: result.errors.length, daysAgo: h.ago(when), time: when.toISOString().slice(11, 16) };
+      };
+      return {
+        plainDay: await dateAfter(day),
+        withTime: await dateAfter(`${day}T15:30:00Z`),
+        withOffset: await dateAfter(`${day}T23:30:00-05:00`),
+      };
+    },
+  },
+  {
+    id: "import-links-transfer-pair",
+    rule: "import links a TRANSFER_OUT and a TRANSFER_IN of the same day and amount sent in one call",
+    expected: { sameCall: true, otherAmount: false, separateCalls: false },
+    async run(ctx, h) {
+      const date = h.daysAgo(10);
+      const linked = async (inAmount: number, sameCall: boolean) => {
+        const [from, to] = [await h.account(), await h.account()];
+        const out = cash(from, "TRANSFER_OUT", 50, "leg out", date);
+        const inn = cash(to, "TRANSFER_IN", inAmount, "leg in", date);
+        if (sameCall) await ctx.api.activities.import([out, inn]);
+        else {
+          await ctx.api.activities.import([out]);
+          await ctx.api.activities.import([inn]);
+        }
+        const [stored] = await ctx.api.activities.getAll(from);
+        return !!(await ctx.api.activities.getTransferPair(stored!.id));
+      };
+      return {
+        sameCall: await linked(50, true),
+        otherAmount: await linked(40, true),
+        separateCalls: await linked(50, false),
+      };
     },
   },
   {

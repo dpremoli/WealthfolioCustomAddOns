@@ -8,8 +8,10 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  Icons,
 } from "@wealthfolio/ui";
 import { addonRoute, jsonStore, type AddonPageProps } from "@wf-addons/kit";
+import { PageShell } from "@wf-addons/kit/ui";
 import { ADDON_ID, KEY_CATEGORY_LABELS } from "../constants";
 import { isBusy, subscribeBusy } from "../lib/busy";
 import { filterCsvTransactions, importCsvFiles, type CsvImportOutcome } from "../lib/csv-import";
@@ -165,21 +167,21 @@ export default function CsvImportPage({ ctx }: AddonPageProps) {
   }
 
   return (
-    <div className="space-y-6 p-6 max-w-2xl">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold">Import from CSV</h1>
-          <p className="text-muted-foreground mt-1">
-            Import historical transactions from Monzo CSV exports, several files at once. This is
-            how to get history older than the 90 days the Monzo API shares (unless you sync right
-            after connecting, when it shares everything).
-          </p>
-        </div>
-        <Button variant="outline" onClick={() => ctx.api.navigation.navigate(addonRoute(ADDON_ID))}>
-          ← Back
+    <PageShell
+      iconName="Import"
+      heading="Import from CSV"
+      description="Import historical transactions from Monzo CSV exports, several files at once. This is how to get history older than the 90 days the Monzo API shares (unless you sync right after connecting, when it shares everything)."
+      actions={
+        <Button
+          variant="outline"
+          size="lg"
+          onClick={() => ctx.api.navigation.navigate(addonRoute(ADDON_ID))}
+        >
+          <Icons.ArrowLeft size={16} className="me-1" weight="bold" />
+          Dashboard
         </Button>
-      </div>
-
+      }
+    >
       <Card>
         <CardHeader>
           <CardTitle>Select Files</CardTitle>
@@ -346,6 +348,6 @@ export default function CsvImportPage({ ctx }: AddonPageProps) {
           </CardContent>
         </Card>
       )}
-    </div>
+    </PageShell>
   );
 }

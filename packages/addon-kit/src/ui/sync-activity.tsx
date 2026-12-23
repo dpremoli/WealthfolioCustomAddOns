@@ -1,6 +1,6 @@
 import { Card, CardContent, Icons, Progress, ScrollArea, cn } from "@wealthfolio/ui";
 import type { IconName } from "@wealthfolio/ui";
-import { useEffect, useRef } from "react";
+import { Fragment, useEffect, useRef } from "react";
 import type { SyncProgress, SyncStep } from "../sync-steps";
 
 export interface SyncPhase<P extends string = string> {
@@ -35,49 +35,59 @@ export function SyncActivity<P extends string>({ phases, isSyncing, progress, st
   return (
     <Card>
       <CardContent className="space-y-4 pt-6">
-        <div className="flex items-center justify-between gap-2">
+        {/* Each phase is a column (icon over a one-line label) with a connector line
+            between columns, so labels never get squeezed into one letter per line on a
+            phone. The connector's mt-4 centres it on the 32px icon. */}
+        <div className="flex items-start">
           {phases.map((p, i) => {
             const Icon = Icons[p.icon];
             const reached = i <= reachedIndex;
             const isCurrent = isSyncing && i === reachedIndex;
             return (
-              <div key={p.phase} className="flex flex-1 items-center gap-2">
-                <div
-                  className={cn(
-                    "flex h-8 w-8 shrink-0 items-center justify-center rounded-full border",
-                    reached ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground",
-                  )}
-                >
-                  {isCurrent ? (
-                    <Icons.Spinner size={16} className="animate-spin" weight="bold" />
-                  ) : (
-                    <Icon size={16} weight={reached ? "duotone" : "regular"} />
-                  )}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className={cn("text-xs font-medium", reached ? "text-foreground" : "text-muted-foreground")}>
+              <Fragment key={p.phase}>
+                <div className="flex shrink-0 flex-col items-center gap-1">
+                  <div
+                    className={cn(
+                      "flex h-8 w-8 items-center justify-center rounded-full border",
+                      reached ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground",
+                    )}
+                  >
+                    {isCurrent ? (
+                      <Icons.Spinner size={16} className="animate-spin" weight="bold" />
+                    ) : (
+                      <Icon size={16} weight={reached ? "duotone" : "regular"} />
+                    )}
+                  </div>
+                  <div
+                    className={cn(
+                      "whitespace-nowrap text-center text-xs font-medium",
+                      reached ? "text-foreground" : "text-muted-foreground",
+                    )}
+                  >
                     {p.label}
                   </div>
                 </div>
                 {i < phases.length - 1 && (
-                  <div className={cn("h-px flex-1", i < reachedIndex ? "bg-primary/50" : "bg-border")} />
+                  <div
+                    className={cn("mx-2 mt-4 h-px flex-1", i < reachedIndex ? "bg-primary/50" : "bg-border")}
+                  />
                 )}
-              </div>
+              </Fragment>
             );
           })}
         </div>
 
         {isSyncing && (
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-3 text-sm">
-              <span className="truncate font-medium">{progress?.message ?? "Starting sync…"}</span>
+          <div className="space-y-2" role="status">
+            <div className="flex items-start justify-between gap-3 text-sm">
+              <span className="min-w-0 break-words font-medium">{progress?.message ?? "Starting sync…"}</span>
               {progress?.total != null && (
                 <span className="text-muted-foreground shrink-0 tabular-nums">
                   {Math.min(progress.current ?? 0, progress.total)}/{progress.total}
                 </span>
               )}
             </div>
-            <Progress value={percent ?? null} className={percent == null ? "animate-pulse" : ""} />
+            <Progress aria-label="Sync progress" value={percent ?? null} className={percent == null ? "animate-pulse" : ""} />
           </div>
         )}
 
@@ -98,7 +108,7 @@ function ActivityFeed<P extends string>({
 }) {
   const bottomRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    bottomRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" });
+    bottomRef.current?.scrollIntoView?.({ block: "nearest" });
   }, [steps.length]);
 
   return (
@@ -116,7 +126,7 @@ function ActivityFeed<P extends string>({
             const done = s.status === "done" || (!isSyncing && isLast);
             return (
               <div key={i} className="flex items-start gap-2 text-xs">
-                <div className={cn("mt-0.5 shrink-0", done ? "text-green-600 dark:text-green-500" : "text-muted-foreground")}>
+                <div className={cn("mt-0.5 shrink-0", done ? "text-success" : "text-muted-foreground")}>
                   {showSpinner ? (
                     <Icons.Spinner size={12} className="animate-spin" />
                   ) : done ? (
@@ -128,7 +138,7 @@ function ActivityFeed<P extends string>({
                 <div className="min-w-0 flex-1">
                   <span className="text-foreground">{s.message}</span>
                   {s.total != null && (
-                    <span className="text-muted-foreground ml-2 tabular-nums">
+                    <span className="text-muted-foreground ms-2 tabular-nums">
                       {Math.min(s.current ?? 0, s.total)}/{s.total}
                     </span>
                   )}

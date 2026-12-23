@@ -20,20 +20,23 @@ interface PageShellProps {
 export function PageShell({ iconName, heading, description, actions, children, className }: PageShellProps) {
   const Icon = iconName ? Icons[iconName] : null;
   return (
-    <div className={cn("space-y-6 p-6 max-w-3xl mx-auto", className)}>
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex items-start gap-3">
+    <div className={cn("mx-auto max-w-3xl space-y-6 p-4 sm:p-6", className)}>
+      {/* Stacks on phones: the title takes the full width and the actions wrap below it.
+          From `sm` up the actions sit on the right. Only classes present in the host's
+          stylesheet work here (add-ons ship no CSS of their own). */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+        <div className="flex min-w-0 items-start gap-3">
           {Icon && (
-            <div className="rounded-xl bg-muted p-2 text-foreground/80">
+            <div className="shrink-0 rounded-xl bg-muted p-2 text-foreground/80">
               <Icon size={22} weight="duotone" />
             </div>
           )}
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight">{heading}</h1>
+          <div className="min-w-0">
+            <h1 className="break-words text-xl font-semibold tracking-tight sm:text-2xl">{heading}</h1>
             {description && <p className="text-muted-foreground mt-1 text-sm">{description}</p>}
           </div>
         </div>
-        {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+        {actions && <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">{actions}</div>}
       </div>
       {children}
     </div>

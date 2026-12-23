@@ -13,7 +13,7 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
       description="Import your Revolut statement into Wealthfolio for the spending module."
       actions={
         <Button size="lg" onClick={openImport}>
-          <Icons.Import size={16} className="mr-1" weight="duotone" />
+          <Icons.Import size={16} className="me-1" weight="duotone" />
           Import CSV
         </Button>
       }
@@ -31,7 +31,7 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
           >
             <div className="mt-4">
               <Button onClick={openImport}>
-                <Icons.Import size={16} className="mr-1" weight="bold" />
+                <Icons.Import size={16} className="me-1" weight="bold" />
                 Import CSV
               </Button>
             </div>
@@ -42,7 +42,7 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
       <Card>
         <CardContent className="space-y-2 pt-6 text-sm text-muted-foreground">
           <p className="text-foreground font-medium">How to export from Revolut</p>
-          <ol className="list-decimal space-y-1 pl-5">
+          <ol className="list-decimal space-y-1 ps-5">
             <li>Open the Revolut app and tap your account.</li>
             <li>
               Tap <span className="text-foreground">⋯ → Statement</span>.

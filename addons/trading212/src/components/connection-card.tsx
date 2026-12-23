@@ -77,7 +77,7 @@ export function ConnectionCard({ ctx, settings, conn, result, isSyncing }: Conne
             <Icons.Activity size={11} weight="duotone" />
             {mode === "HOLDINGS" ? "Holdings" : "Transactions"}
           </Badge>
-          <div className="ml-auto">
+          <div className="ms-auto">
             <ConnectionHealth ctx={ctx} settings={settings} conn={conn} />
           </div>
         </div>
@@ -88,8 +88,8 @@ export function ConnectionCard({ ctx, settings, conn, result, isSyncing }: Conne
       </CardHeader>
       <CardContent className="space-y-3">
         {conn.needsCredentials && !result?.error && (
-          <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 p-3 text-sm text-amber-700 dark:text-amber-500">
-            <Icons.AlertTriangle size={16} className="mt-0.5 shrink-0" weight="duotone" />
+          <div className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/5 p-3 text-sm">
+            <Icons.AlertTriangle size={16} className="mt-0.5 shrink-0 text-warning" weight="duotone" />
             <span>
               This connection used a legacy single API key, which Trading 212 sync no longer
               supports. Re-enter the API key ID and secret in Settings; it is skipped until then.
@@ -97,8 +97,8 @@ export function ConnectionCard({ ctx, settings, conn, result, isSyncing }: Conne
           </div>
         )}
         {result?.error && (
-          <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
-            <Icons.AlertTriangle size={16} className="mt-0.5 shrink-0" weight="duotone" />
+          <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm" role="alert">
+            <Icons.AlertTriangle size={16} className="mt-0.5 shrink-0 text-destructive" weight="duotone" />
             <span>{result.error}</span>
           </div>
         )}
@@ -137,7 +137,7 @@ function VerificationBadge({ v }: { v: NonNullable<ConnectionSyncState["verifica
           {v.ok ? (
             `${v.positions} positions and the cash balance matched on ${new Date(v.checkedAt).toLocaleString()}.`
           ) : (
-            <ul className="list-disc space-y-0.5 pl-4">
+            <ul className="list-disc space-y-0.5 ps-4">
               {v.mismatches.slice(0, 12).map((m) => (
                 <li key={m}>{m}</li>
               ))}
@@ -199,7 +199,7 @@ function DetailTabs({ ctx, result }: { ctx: AddonContext; result: SyncResult }) 
       <TabsContent value="log" className="mt-3">
         {hasLog ? (
           <ScrollArea className="h-48 rounded-md border bg-muted/30">
-            <pre className="whitespace-pre-wrap break-words p-3 font-mono text-[11px] leading-relaxed text-muted-foreground">
+            <pre className="whitespace-pre-wrap break-words p-3 font-mono text-2xs leading-relaxed text-muted-foreground">
               {result.log.join("\n")}
             </pre>
           </ScrollArea>
@@ -277,11 +277,11 @@ function SymbolsTable({ ctx }: { ctx: AddonContext }) {
             <div className="flex items-center gap-2">
               <span className="font-medium">{e.symbol}</span>
               {e.exchangeMic && (
-                <Badge variant="outline" className="font-mono text-[10px]">
+                <Badge variant="outline" className="font-mono text-2xs">
                   {exchangeLabel(e.exchangeMic)}
                 </Badge>
               )}
-              <Icons.CheckCircle size={14} className="text-green-600 dark:text-green-500" weight="duotone" />
+              <Icons.CheckCircle size={14} className="text-success" weight="duotone" />
             </div>
           </div>
         ))}
@@ -289,7 +289,7 @@ function SymbolsTable({ ctx }: { ctx: AddonContext }) {
         {missed.map((e) => (
           <div key={e.ticker} className={cn("flex items-center justify-between gap-2 px-3 py-2 text-sm")}>
             <span className="text-muted-foreground font-mono text-xs">{e.ticker}</span>
-            <span className="text-amber-600 dark:text-amber-500 flex items-center gap-1.5 text-xs">
+            <span className="text-warning flex items-center gap-1.5 text-xs">
               <Icons.AlertTriangle size={12} weight="duotone" /> No match
             </span>
           </div>

@@ -338,6 +338,11 @@ never a separate fee.
 
 ---
 
+## Upgrading to 2.6.7
+
+- **The pages fit a phone**, and icons, list numbers and status colours show as intended on
+  Wealthfolio 3.13 in every theme. The import count is no longer printed twice.
+
 ## Upgrading to 2.6.6
 
 - **Card syncs finish sooner.** Saving a categorisation rule makes Wealthfolio run every rule over

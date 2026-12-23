@@ -241,7 +241,7 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
             <div className="space-y-4">
               <div className="flex flex-wrap items-center gap-3">
                 <Button variant="outline" onClick={() => showPreview.mutate()} disabled={!data || showPreview.isPending}>
-                  <Icons.Eye size={16} className="mr-1" />
+                  <Icons.Eye size={16} className="me-1" />
                   Preview
                 </Button>
                 <Button
@@ -270,7 +270,7 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
                   </p>
 
                   {preview.payslips.length > 0 && (
-                    <ul className="list-disc pl-5">
+                    <ul className="list-disc ps-5">
                       {preview.payslips.map((p) => (
                         <li key={p.payDate}>{`${p.payDate}: ${payslipStatusLabel(p)}`}</li>
                       ))}
@@ -286,7 +286,7 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
                           <TableRow>
                             <TableHead>Pay date</TableHead>
                             <TableHead>Type</TableHead>
-                            <TableHead className="text-right">Amount</TableHead>
+                            <TableHead className="text-end">Amount</TableHead>
                             <TableHead>Description</TableHead>
                             <TableHead />
                           </TableRow>
@@ -296,7 +296,7 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
                             <TableRow key={r.id}>
                               <TableCell className="whitespace-nowrap">{r.payDate}</TableCell>
                               <TableCell>{r.activityType}</TableCell>
-                              <TableCell className="text-right tabular-nums">{gbp(r.amount)}</TableCell>
+                              <TableCell className="text-end tabular-nums">{gbp(r.amount)}</TableCell>
                               <TableCell>{r.comment.replace(/\s*\[ref:[^\]]*\]/, "")}</TableCell>
                               <TableCell>{r.alreadyRecorded && <Badge variant="outline">Already recorded</Badge>}</TableCell>
                             </TableRow>
@@ -311,7 +311,7 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
                     {preview.conversions.length === 0 ? (
                       <p className="text-muted-foreground">None: no recordable payslip has a matched deposit.</p>
                     ) : (
-                      <ul className="text-muted-foreground list-disc pl-5">
+                      <ul className="text-muted-foreground list-disc ps-5">
                         {preview.conversions.map((c) => (
                           <li key={c.payDate}>
                             {gbp(Number(c.activity.amount))} on {isoDay(c.activity.date)} in {accountName(c.activity.accountId)} (
@@ -330,7 +330,7 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
                   {preview.skipped.length > 0 && (
                     <div>
                       <p className="font-medium">Left out (payslip has warnings)</p>
-                      <ul className="text-muted-foreground list-disc pl-5">
+                      <ul className="text-muted-foreground list-disc ps-5">
                         {preview.skipped.map((s) => (
                           <li key={s}>{s}</li>
                         ))}
@@ -355,14 +355,14 @@ function OutcomeView({ outcome }: { outcome: PayrollOutcome }) {
   const clean = outcome.unsaved.length === 0 && outcome.linkFailed.length === 0 && !outcome.refusedError;
   return (
     <AlertFeedback variant={clean ? "success" : "warning"} title="Payroll recorded">
-      <ul className="list-disc pl-5">
+      <ul className="list-disc ps-5">
         <li>{outcome.stored} rows stored</li>
         {outcome.replaced > 0 && <li>{`${outcome.replaced} payslip${outcome.replaced === 1 ? "" : "s"} replaced`}</li>}
         <li>{outcome.linked} bank deposits linked</li>
         {outcome.unsaved.length > 0 && (
           <li>
             {outcome.unsaved.length} rows not stored (they will be retried):
-            <ul className="list-disc pl-5">
+            <ul className="list-disc ps-5">
               {outcome.unsaved.map((u, i) => (
                 <li key={u.activity.id ?? i}>
                   {u.activity.comment?.replace(/\s*\[ref:[^\]]*\]/, "") ?? u.activity.id}: {u.reason}
@@ -374,7 +374,7 @@ function OutcomeView({ outcome }: { outcome: PayrollOutcome }) {
         {outcome.linkFailed.length > 0 && (
           <li>
             Could not link:
-            <ul className="list-disc pl-5">
+            <ul className="list-disc ps-5">
               {outcome.linkFailed.map((f, i) => (
                 <li key={i}>{f}</li>
               ))}
@@ -384,7 +384,7 @@ function OutcomeView({ outcome }: { outcome: PayrollOutcome }) {
         {outcome.skipped.length > 0 && (
           <li>
             Skipped (warnings):
-            <ul className="list-disc pl-5">
+            <ul className="list-disc ps-5">
               {outcome.skipped.map((s) => (
                 <li key={s}>{s}</li>
               ))}

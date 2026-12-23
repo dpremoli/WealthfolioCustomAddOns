@@ -811,7 +811,7 @@ async function syncOne(
       }
       const out = await importer.importRows(
         units,
-        (done, total) => onProgress({ phase: "import", message: `Importing activities… ${done}/${total}`, current: done, total }),
+        (done, total) => onProgress({ phase: "import", message: "Importing activities…", current: done, total }),
         { recorded },
       );
       // Funding transfers are bookkeeping for their card row; count activities only.

@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { nextVersion, setVersion } from "./bump-version.mjs";
 import { checkBundle, hostRewrite, syntaxError } from "./check-bundle.mjs";
+import { checkClasses, deadClasses } from "./check-classes.mjs";
 import { planReleases, readAddons } from "./release-plan.mjs";
 
 const addons = [
@@ -99,4 +100,15 @@ test("every built add-on bundle loads under the host's rewriter (when built)", a
     const { checkBundleFile } = await import("./check-bundle.mjs");
     assert.deepEqual(await checkBundleFile(file), [], file);
   }
+});
+
+test("classes the host's stylesheet lacks are flagged, their replacements are not", () => {
+  const bad = "mr-1 -ml-2 ml-auto pl-5 text-right text-[11px] dark:text-green-400 bg-amber-500/5";
+  assert.equal(deadClasses(bad).length, 8);
+  assert.deepEqual(deadClasses("me-1 -ms-2 ms-auto ps-5 text-end text-2xs text-success bg-warning/5 html-5"), []);
+});
+
+test("no component uses a class the host's stylesheet lacks", () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  assert.deepEqual(checkClasses(root), []);
 });

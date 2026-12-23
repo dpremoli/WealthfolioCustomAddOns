@@ -170,16 +170,16 @@ export default function PayslipsPage({ ctx }: AddonPageProps) {
             onClick={() => reread.mutate()}
           >
             {reread.isPending ? (
-              <Icons.Spinner size={14} className="mr-1 animate-spin" />
+              <Icons.Spinner size={14} className="me-1 animate-spin" />
             ) : (
-              <Icons.Refresh size={14} className="mr-1" />
+              <Icons.Refresh size={14} className="me-1" />
             )}
             {reread.isPending ? "Refreshing…" : "Refresh"}
           </Button>
           <PayslipsNav ctx={ctx} current="payslips" />
         </div>
       }
-      className="max-w-6xl"
+      className="max-w-5xl"
     >
       {reread.data && <RefreshSummary result={reread.data} />}
       <Card
@@ -210,7 +210,7 @@ export default function PayslipsPage({ ctx }: AddonPageProps) {
             }}
           />
           <Button onClick={() => fileInput.current?.click()} disabled={upload.isPending}>
-            <Icons.Upload size={16} className="mr-1" weight="bold" />
+            <Icons.Upload size={16} className="me-1" weight="bold" />
             {upload.isPending ? "Reading…" : "Choose PDF files"}
           </Button>
 
@@ -350,7 +350,7 @@ export default function PayslipsPage({ ctx }: AddonPageProps) {
                             title={pdfDates.has(p.payDate) ? "View this payslip in Wealthfolio" : "No PDF is stored for this payslip"}
                             onClick={() => setViewing(p.payDate)}
                           >
-                            <Icons.Eye size={14} className="mr-1" />
+                            <Icons.Eye size={14} className="me-1" />
                             View
                           </Button>{" "}
                           <Button
@@ -361,7 +361,7 @@ export default function PayslipsPage({ ctx }: AddonPageProps) {
                             title={pdfDates.has(p.payDate) ? "Save the PDF to your computer" : "No PDF is stored for this payslip"}
                             onClick={() => download.mutate(p.payDate)}
                           >
-                            <Icons.Download size={14} className="mr-1" />
+                            <Icons.Download size={14} className="me-1" />
                             Download
                           </Button>{" "}
                           {match?.status === "matched" && match.activity && !tagged && (
@@ -372,7 +372,7 @@ export default function PayslipsPage({ ctx }: AddonPageProps) {
                               title={`Adds [ref:payslip:${p.payDate}] to the bank row's comment, so you can find it later. Nothing else about the row changes.`}
                               onClick={() => tag.mutate({ match })}
                             >
-                              <Icons.Tag size={14} className="mr-1" />
+                              <Icons.Tag size={14} className="me-1" />
                               Tag deposit
                             </Button>
                           )}

@@ -136,7 +136,7 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
                   changed in Wealthfolio. Re-syncing rebuilds {pendingDrifts.length > 1 ? "them" : "it"} in
                   the new mode:
                 </p>
-                <ul className="list-disc pl-5">
+                <ul className="list-disc ps-5">
                   {pendingDrifts.map((d) => (
                     <li key={d.id}>
                       <strong>{d.name}</strong>: {modeLabel(d.from)} → {modeLabel(d.to)}.{" "}
@@ -168,12 +168,12 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
         description="Sync your Trading 212 activity into Wealthfolio."
         actions={
           <>
-            <Button variant="outline" size="lg" onClick={openSettings}>
-              <Icons.Settings size={16} className="mr-1" weight="duotone" />
+            <Button className="flex-1 sm:flex-none" variant="outline" size="lg" onClick={openSettings}>
+              <Icons.Settings size={16} className="me-1" weight="duotone" />
               Settings
             </Button>
-            <Button onClick={handleSync} disabled={!canSync} size="lg">
-              <Icons.Refresh size={16} className={`mr-1 ${isSyncing ? "animate-spin" : ""}`} weight="bold" />
+            <Button className="flex-1 sm:flex-none" onClick={handleSync} disabled={!canSync} size="lg">
+              <Icons.Refresh size={16} className={`me-1 ${isSyncing ? "animate-spin" : ""}`} weight="bold" />
               {isSyncing ? "Syncing…" : "Sync All"}
             </Button>
           </>
@@ -181,18 +181,18 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
       >
         {error && (
           <Card className="border-destructive">
-            <CardContent className="pt-6 flex items-start gap-2 text-sm text-destructive">
-              <Icons.AlertTriangle size={18} className="shrink-0" weight="duotone" />
+            <CardContent className="pt-6 flex items-start gap-2 text-sm" role="alert">
+              <Icons.AlertTriangle size={18} className="shrink-0 text-destructive" weight="duotone" />
               <span>{error}</span>
             </CardContent>
           </Card>
         )}
 
         {needCredentials.length > 0 && (
-          <Card className="border-amber-500/40">
+          <Card className="border-warning/40">
             <CardContent className="flex flex-wrap items-center justify-between gap-3 pt-6 text-sm">
-              <div className="flex items-start gap-2 text-amber-700 dark:text-amber-500">
-                <Icons.AlertTriangle size={18} className="mt-0.5 shrink-0" weight="duotone" />
+              <div className="flex items-start gap-2">
+                <Icons.AlertTriangle size={18} className="mt-0.5 shrink-0 text-warning" weight="duotone" />
                 <span>
                   {needCredentials.map((c) => c.name).join(", ")}{" "}
                   {needCredentials.length > 1 ? "need" : "needs"} credentials: re-enter the API key
@@ -222,7 +222,7 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
                 description="Add your API key ID and secret in Settings to sync trades, dividends, deposits, withdrawals, fees and (optionally) card spending — or import a Cash ISA from its CSV export."
               >
                 <Button className="mt-4" onClick={openSettings}>
-                  <Icons.Plus size={16} className="mr-1" weight="bold" />
+                  <Icons.Plus size={16} className="me-1" weight="bold" />
                   Open Settings
                 </Button>
               </EmptyPlaceholder>

@@ -37,7 +37,7 @@ export function StatusCard({ connected, lastSyncIso, result, isSyncing }: Status
         <div className="flex flex-wrap items-center gap-2">
           <CardTitle className="text-base">Status</CardTitle>
           <Badge variant={connected ? "success" : "warning"} className="gap-1.5">
-            <span className={`h-1.5 w-1.5 rounded-full ${connected ? "bg-green-500" : "bg-amber-500"}`} />
+            <span className="h-1.5 w-1.5 rounded-full bg-current" />
             {connected ? "Connected" : "Not connected"}
           </Badge>
         </div>
@@ -47,8 +47,8 @@ export function StatusCard({ connected, lastSyncIso, result, isSyncing }: Status
       </CardHeader>
       <CardContent className="space-y-3">
         {!result && !isSyncing && connected && (
-          <p className="text-muted-foreground flex items-center gap-1.5 text-sm">
-            <Icons.Clock size={14} weight="duotone" />
+          <p className="text-muted-foreground flex items-start gap-1.5 text-sm">
+            <Icons.Clock size={14} className="mt-0.5 shrink-0" weight="duotone" />
             Ready to sync. Monzo shares your full history only for 5 minutes after you connect, then
             just the last 90 days; use CSV import for anything older.
           </p>
@@ -105,7 +105,7 @@ function DetailTabs({ result }: { result: SyncResult }) {
       <TabsContent value="log" className="mt-3">
         {hasLog ? (
           <ScrollArea className="h-40 rounded-md border bg-muted/30">
-            <pre className="whitespace-pre-wrap break-words p-3 font-mono text-[11px] leading-relaxed text-muted-foreground">
+            <pre className="whitespace-pre-wrap break-words p-3 font-mono text-2xs leading-relaxed text-muted-foreground">
               {result.log!.join("\n")}
             </pre>
           </ScrollArea>
@@ -118,7 +118,7 @@ function DetailTabs({ result }: { result: SyncResult }) {
 const CATEGORY_ICON: Record<string, string> = {
   "Eating Out": "Receipt", Groceries: "Store", Transport: "ArrowRightLeft", Shopping: "Package",
   Bills: "FileText", Entertainment: "Star", General: "Dot", Cash: "Coins", Holidays: "Globe",
-  Transfers: "ArrowRightLeft", Income: "HandCoins", Personal_Care: "User", Family: "Users",
+  Transfers: "ArrowRightLeft", Income: "HandCoins", "Personal Care": "User", Family: "Users",
 };
 
 function CategoryList({ breakdown }: { breakdown: Record<string, number> }) {

@@ -104,19 +104,19 @@ export default function PensionPage({ ctx }: AddonPageProps) {
               <TableHeader>
                 <TableRow>
                   <TableHead>Tax year</TableHead>
-                  <TableHead className="text-right">Contributions</TableHead>
+                  <TableHead className="text-end">Contributions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {uss.byYear.map((y) => (
                   <TableRow key={y.taxYear}>
                     <TableCell>{taxYearLabel(y.taxYear)}</TableCell>
-                    <TableCell className="text-right tabular-nums">{gbp(y.amount)}</TableCell>
+                    <TableCell className="text-end tabular-nums">{gbp(y.amount)}</TableCell>
                   </TableRow>
                 ))}
                 <TableRow>
                   <TableCell className="font-medium">Total</TableCell>
-                  <TableCell className="text-right font-medium tabular-nums">{gbp(uss.total)}</TableCell>
+                  <TableCell className="text-end font-medium tabular-nums">{gbp(uss.total)}</TableCell>
                 </TableRow>
               </TableBody>
             </Table>
@@ -135,21 +135,21 @@ export default function PensionPage({ ctx }: AddonPageProps) {
             <>
               <dl className="grid grid-cols-2 gap-y-1">
                 <dt className="text-muted-foreground">Statement date</dt>
-                <dd className="text-right">{latest.date}</dd>
+                <dd className="text-end">{latest.date}</dd>
                 <dt className="text-muted-foreground">DB annual pension</dt>
-                <dd className="text-right tabular-nums">{gbp(latest.dbPension)}</dd>
+                <dd className="text-end tabular-nums">{gbp(latest.dbPension)}</dd>
                 <dt className="text-muted-foreground">DB lump sum</dt>
-                <dd className="text-right tabular-nums">{gbp(latest.dbLumpSum)}</dd>
+                <dd className="text-end tabular-nums">{gbp(latest.dbLumpSum)}</dd>
                 {latest.dcPot !== undefined && (
                   <>
                     <dt className="text-muted-foreground">DC pot</dt>
-                    <dd className="text-right tabular-nums">{gbp(latest.dcPot)}</dd>
+                    <dd className="text-end tabular-nums">{gbp(latest.dcPot)}</dd>
                   </>
                 )}
                 {latest.employerContribution !== undefined && (
                   <>
                     <dt className="text-muted-foreground">Employer contribution</dt>
-                    <dd className="text-right tabular-nums">{gbp(latest.employerContribution)}</dd>
+                    <dd className="text-end tabular-nums">{gbp(latest.employerContribution)}</dd>
                   </>
                 )}
               </dl>
@@ -177,10 +177,10 @@ export default function PensionPage({ ctx }: AddonPageProps) {
               <TableHeader>
                 <TableRow>
                   <TableHead>Date</TableHead>
-                  <TableHead className="text-right">DB pension</TableHead>
-                  <TableHead className="text-right">DB lump sum</TableHead>
-                  <TableHead className="text-right">DC pot</TableHead>
-                  <TableHead className="text-right">Employer</TableHead>
+                  <TableHead className="text-end">DB pension</TableHead>
+                  <TableHead className="text-end">DB lump sum</TableHead>
+                  <TableHead className="text-end">DC pot</TableHead>
+                  <TableHead className="text-end">Employer</TableHead>
                   <TableHead />
                 </TableRow>
               </TableHeader>
@@ -188,13 +188,13 @@ export default function PensionPage({ ctx }: AddonPageProps) {
                 {[...statements].reverse().map((s) => (
                   <TableRow key={s.date}>
                     <TableCell>{s.date}</TableCell>
-                    <TableCell className="text-right tabular-nums">{gbp(s.dbPension)}</TableCell>
-                    <TableCell className="text-right tabular-nums">{gbp(s.dbLumpSum)}</TableCell>
-                    <TableCell className="text-right tabular-nums">{s.dcPot !== undefined ? gbp(s.dcPot) : "–"}</TableCell>
-                    <TableCell className="text-right tabular-nums">
+                    <TableCell className="text-end tabular-nums">{gbp(s.dbPension)}</TableCell>
+                    <TableCell className="text-end tabular-nums">{gbp(s.dbLumpSum)}</TableCell>
+                    <TableCell className="text-end tabular-nums">{s.dcPot !== undefined ? gbp(s.dcPot) : "–"}</TableCell>
+                    <TableCell className="text-end tabular-nums">
                       {s.employerContribution !== undefined ? gbp(s.employerContribution) : "–"}
                     </TableCell>
-                    <TableCell className="text-right">
+                    <TableCell className="text-end">
                       <Button
                         size="sm"
                         variant="ghost"
@@ -230,7 +230,7 @@ export default function PensionPage({ ctx }: AddonPageProps) {
             />
             <div className="flex items-end">
               <Button type="submit" disabled={add.isPending}>
-                <Icons.Plus size={16} className="mr-1" />
+                <Icons.Plus size={16} className="me-1" />
                 Add statement
               </Button>
             </div>

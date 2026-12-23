@@ -8,8 +8,10 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  Icons,
 } from "@wealthfolio/ui";
 import { addonRoute, describeRefused, jsonStore, type AddonPageProps } from "@wf-addons/kit";
+import { PageShell } from "@wf-addons/kit/ui";
 import { ACCOUNTS_KEY, ADDON_ID, KEY_SAVINGS_ACCOUNT } from "../constants";
 import { parseRevolutCsv } from "../lib/csv-parser";
 import { importStatement, type StatementImportOutcome } from "../lib/import";
@@ -119,19 +121,21 @@ export default function CsvImportPage({ ctx }: AddonPageProps) {
   }
 
   return (
-    <div className="space-y-6 p-6 max-w-2xl">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold">Import from CSV</h1>
-          <p className="text-muted-foreground mt-1">
-            Import transactions from a Revolut account statement.
-          </p>
-        </div>
-        <Button variant="outline" onClick={() => ctx.api.navigation.navigate(addonRoute(ADDON_ID))}>
-          ← Back
+    <PageShell
+      iconName="Import"
+      heading="Import from CSV"
+      description="Import transactions from a Revolut account statement."
+      actions={
+        <Button
+          variant="outline"
+          size="lg"
+          onClick={() => ctx.api.navigation.navigate(addonRoute(ADDON_ID))}
+        >
+          <Icons.ArrowLeft size={16} className="me-1" weight="bold" />
+          Dashboard
         </Button>
-      </div>
-
+      }
+    >
       <Card>
         <CardHeader>
           <CardTitle>Select File</CardTitle>
@@ -166,7 +170,7 @@ export default function CsvImportPage({ ctx }: AddonPageProps) {
             />
           </div>
           {transactions.length > 0 && (
-            <p className="text-sm text-green-700">Parsed {transactions.length} transactions</p>
+            <p className="text-sm text-success">Parsed {transactions.length} transactions</p>
           )}
         </CardContent>
       </Card>
@@ -261,7 +265,7 @@ export default function CsvImportPage({ ctx }: AddonPageProps) {
                 {result.error && (
                   <div className="space-y-1 text-sm text-destructive" role="alert">
                     <p>{result.error}</p>
-                    <ul className="list-disc pl-5 text-xs">
+                    <ul className="list-disc ps-5 text-xs">
                       {describeRefused(result.refused, 20).map((line) => (
                         <li key={line}>{line.trim()}</li>
                       ))}
@@ -278,6 +282,6 @@ export default function CsvImportPage({ ctx }: AddonPageProps) {
           </CardContent>
         </Card>
       )}
-    </div>
+    </PageShell>
   );
 }

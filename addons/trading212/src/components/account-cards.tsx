@@ -54,8 +54,8 @@ export function CardAccountCard({
             ]}
           />
         ) : (
-          <p className="text-muted-foreground flex items-center gap-1.5 text-sm">
-            <Icons.Clock size={14} weight="duotone" />
+          <p className="text-muted-foreground flex items-start gap-1.5 text-sm">
+            <Icons.Clock size={14} className="mt-0.5 shrink-0" weight="duotone" />
             Card spending syncs with {conn.name}.
           </p>
         )}
@@ -80,9 +80,9 @@ export function CashIsaCard({
         <div className="flex flex-wrap items-center gap-2">
           <CardTitle className="text-base">{name}</CardTitle>
           <CashIsaBadges size={11} />
-          <div className="ml-auto">
+          <div className="ms-auto">
             <Button variant="outline" size="sm" onClick={onImport}>
-              <Icons.Import size={14} className="mr-1" weight="bold" />
+              <Icons.Import size={14} className="me-1" weight="bold" />
               Import CSV
             </Button>
           </div>
@@ -92,8 +92,8 @@ export function CashIsaCard({
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <p className="text-muted-foreground flex items-center gap-1.5 text-sm">
-          <Icons.Info size={14} weight="duotone" />
+        <p className="text-muted-foreground flex items-start gap-1.5 text-sm">
+          <Icons.Info size={14} className="mt-0.5 shrink-0" weight="duotone" />
           Not covered by Trading 212's API — import new CSV exports to bring it up to date.
         </p>
       </CardContent>

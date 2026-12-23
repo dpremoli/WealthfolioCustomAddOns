@@ -25,7 +25,7 @@ export function PayslipsNav({ ctx, current }: { ctx: AddonContext; current: "pay
             aria-current={p.key === current ? "page" : undefined}
             onClick={() => ctx.api.navigation.navigate(addonRoute(ADDON_ID, p.path))}
           >
-            <Icon size={14} className="mr-1" weight="duotone" />
+            <Icon size={14} className="me-1" weight="duotone" />
             {p.label}
           </Button>
         );

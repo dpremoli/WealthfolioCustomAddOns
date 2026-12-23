@@ -38,11 +38,11 @@ const CONFIG: Record<
   { label: string; variant: "default" | "success" | "warning" | "destructive" | "outline"; dot: string }
 > = {
   checking: { label: "Checking…", variant: "outline", dot: "bg-muted-foreground" },
-  ok: { label: "Connected", variant: "success", dot: "bg-green-500" },
-  auth: { label: "Auth failed", variant: "destructive", dot: "bg-red-500" },
-  scope: { label: "Missing permission", variant: "destructive", dot: "bg-red-500" },
-  err: { label: "Unreachable", variant: "warning", dot: "bg-amber-500" },
-  creds: { label: "Needs credentials", variant: "warning", dot: "bg-amber-500" },
+  ok: { label: "Connected", variant: "success", dot: "bg-success" },
+  auth: { label: "Auth failed", variant: "destructive", dot: "bg-destructive" },
+  scope: { label: "Missing permission", variant: "destructive", dot: "bg-destructive" },
+  err: { label: "Unreachable", variant: "warning", dot: "bg-warning" },
+  creds: { label: "Needs credentials", variant: "warning", dot: "bg-warning" },
 };
 
 /** Coloured pill matching the health state, using semantic Badge variants. */
@@ -50,7 +50,8 @@ export function HealthBadge({ state }: { state: HealthState }) {
   const c = CONFIG[state];
   return (
     <Badge variant={c.variant} className="gap-1.5">
-      <span className={cn("h-1.5 w-1.5 rounded-full", c.dot)} />
+      {/* In the badge's own text colour: a tone-coloured dot vanishes on a badge of that tone. */}
+      <span className="h-1.5 w-1.5 rounded-full bg-current" />
       {c.label}
     </Badge>
   );

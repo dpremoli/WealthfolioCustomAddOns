@@ -317,7 +317,9 @@ otherwise in this task.
   `snapshots.getAll` and `snapshots.delete` without calling them; worth a look.
 - **Pull requests against `latest`.** A host release would turn unrelated PRs red. The weekly run does it.
 - **Weekly runs on 3.11.0.** The pinned version is 3.14.0. It can be run by hand; four contract scenarios are known
-  to differ there (`linked-type-change`, `unlink-then-delete`, `update-unknown-id`, `save-many-is-atomic`), as `host.yml` says.
+  to differ there (`linked-type-change`, `unlink-then-delete`, `update-unknown-id`, `save-many-is-atomic`), as `host.yml` says. The page
+  audit also finds `revolut:/import` contrast 1.85:1 at 360px, dark, filled there: a button drawn by that host's own
+  stylesheet, which the add-on does not change.
 - **Checking versions quoted in the README.** Parsing prose is brittle, and a stale number there breaks nothing.
 
 ## Risks

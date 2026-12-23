@@ -593,6 +593,12 @@ export const scenarios: Scenario[] = [
       control: { how: "accepted", amounts: [["one", 9], ["two", 2]] },
       emptyDate: { how: "errors", amounts: [["one", 1], ["two", 2]] },
       notADate: { how: "errors", amounts: [["one", 1], ["two", 2]] },
+      usDate: { how: "errors", amounts: [["one", 1], ["two", 2]] },
+      noSuchDay: { how: "errors", amounts: [["one", 1], ["two", 2]] },
+      yearOnly: { how: "errors", amounts: [["one", 1], ["two", 2]] },
+      noLeapDay: { how: "errors", amounts: [["one", 1], ["two", 2]] },
+      noSuchMonth: { how: "errors", amounts: [["one", 1], ["two", 2]] },
+      noSuchHour: { how: "errors", amounts: [["one", 1], ["two", 2]] },
     },
     async run(ctx, h) {
       return {
@@ -600,6 +606,13 @@ export const scenarios: Scenario[] = [
         control: await updateTwo(ctx, h, { activityDate: h.daysAgo(5) }),
         emptyDate: await updateTwo(ctx, h, { activityDate: "" }),
         notADate: await updateTwo(ctx, h, { activityDate: "not-a-date" }),
+        // Texts `new Date(...)` reads but that are neither YYYY-MM-DD nor ISO 8601.
+        usDate: await updateTwo(ctx, h, { activityDate: "10/30/2026" }),
+        noSuchDay: await updateTwo(ctx, h, { activityDate: "2026-02-30" }),
+        yearOnly: await updateTwo(ctx, h, { activityDate: "2026" }),
+        noLeapDay: await updateTwo(ctx, h, { activityDate: "2026-02-29" }),
+        noSuchMonth: await updateTwo(ctx, h, { activityDate: "2026-13-01" }),
+        noSuchHour: await updateTwo(ctx, h, { activityDate: "2026-10-30T25:00:00Z" }),
       };
     },
   },

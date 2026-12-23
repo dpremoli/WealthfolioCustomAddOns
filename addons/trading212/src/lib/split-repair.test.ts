@@ -690,6 +690,72 @@ describe("splits stored at a hundredth of their ratio (sent in pence before 2.6.
     expect(await healSplitRatios(wf.ctx, new ActivityImporter(wf.ctx), "inv", [])).toBe(0);
   });
 
+  it("treats ratios that differ only in the last digits as one split: one copy is kept, the other deleted", async () => {
+    // 0.9599999952 and 0.96 are the same split (sent in pence; Wealthfolio stored 0.009599999952 and 0.0096).
+    const { wf, rkt, splitRows } = await oldReckitt([splitRkt("s-a"), { ...splitRkt("s-b"), amount: 0.9599999952 }]);
+    expect(splitRows()).toHaveLength(2);
+
+    const log: string[] = [];
+    expect(await healSplitRatios(wf.ctx, new ActivityImporter(wf.ctx), "inv", log)).toBe(1);
+    expect(splitRows()).toHaveLength(1);
+    expect(splitRows()[0]!.amount).toBeCloseTo(0.96, 6);
+    expect(rkt()).toBeCloseTo(0.951891, 6);
+  });
+
+  it("treats them as one split whichever of the two comes first", async () => {
+    const { wf, rkt, splitRows } = await oldReckitt([{ ...splitRkt("s-b"), amount: 0.9599999952 }, splitRkt("s-a")]);
+    expect(await healSplitRatios(wf.ctx, new ActivityImporter(wf.ctx), "inv", [])).toBe(1);
+    expect(splitRows()).toHaveLength(1);
+    expect(rkt()).toBeCloseTo(0.951891, 6);
+  });
+
+  it("keeps two really different splits of one symbol on one day apart, and patches both", async () => {
+    const twenty: ActivityImport = {
+      ...splitRkt("s-twenty"), amount: 20, comment: "Stock split 20:1 (not in the Trading 212 export; found from the position difference)",
+    };
+    const { wf, splitRows } = await oldReckitt([splitRkt("s-a"), twenty]);
+
+    const log: string[] = [];
+    expect(await healSplitRatios(wf.ctx, new ActivityImporter(wf.ctx), "inv", log)).toBe(2);
+    expect(splitRows().map((r) => r.amount ?? 0).sort((a, b) => a - b)).toEqual([0.96, 20]);
+    expect(log.filter((l) => l.startsWith("Fixed"))).toHaveLength(2);
+    expect(log.join("\n")).not.toMatch(/Deleted an extra copy/);
+  });
+
+  it("patches neither near-identical copy when the delete of the extra one is refused", async () => {
+    const { wf, splitRows } = await oldReckitt([splitRkt("s-a"), { ...splitRkt("s-b"), amount: 0.9599999952 }]);
+    const real = wf.ctx.api.activities.saveMany;
+    wf.ctx.api.activities.saveMany = async (req) =>
+      req.deleteIds?.length
+        ? { created: [], updated: [], deleted: [], createdMappings: [], errors: [{ id: req.deleteIds[0], action: "delete", message: "Activity error: refused" }] }
+        : real(req);
+
+    const log: string[] = [];
+    expect(await healSplitRatios(wf.ctx, new ActivityImporter(wf.ctx), "inv", log)).toBe(0);
+    expect(splitRows().map((r) => r.amount)).toEqual([0.0096, 0.009599999952]);
+    expect(log.join("\n")).not.toMatch(/Fixed/);
+  });
+
+  it("says an extra copy was deleted, not fixed, and counts only the patched row", async () => {
+    const { wf, splitRows } = await oldReckitt([splitRkt("s-a"), splitRkt("s-b")]);
+    const log: string[] = [];
+    expect(await healSplitRatios(wf.ctx, new ActivityImporter(wf.ctx), "inv", log)).toBe(1);
+    expect(log.filter((l) => l.startsWith("Fixed"))).toHaveLength(1);
+    expect(log).toContain("Deleted an extra copy of the RKT split of 2024-02-01.");
+    expect(log.filter((l) => l.startsWith("Deleted an extra copy"))).toHaveLength(1);
+    expect(splitRows()).toHaveLength(1);
+  });
+
+  it("does not say Fixed for an extra copy when the patch of the kept row is refused", async () => {
+    const { wf, splitRows } = await oldReckitt([splitRkt("s-a"), splitRkt("s-b")]);
+    refuseUpdateOf(wf, splitRows()[0]!.id);
+    const log: string[] = [];
+    expect(await healSplitRatios(wf.ctx, new ActivityImporter(wf.ctx), "inv", log)).toBe(0);
+    expect(log.join("\n")).not.toMatch(/Fixed/);
+    expect(log).toContain("Deleted an extra copy of the RKT split of 2024-02-01.");
+    expect(log.join("\n")).toMatch(/Could not fix the RKT split of 2024-02-01.*refused/);
+  });
+
   it("patches neither copy when the delete of the extra one is refused, so it never ends with two right ones", async () => {
     const { wf, rkt, splitRows } = await oldReckitt([splitRkt("s-a"), splitRkt("s-b")]);
     const real = wf.ctx.api.activities.saveMany;

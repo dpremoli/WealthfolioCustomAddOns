@@ -537,19 +537,35 @@ export async function healSplitRatios(
   const failed = (b: Bad, reason: string) => log.push(`Could not fix the ${what(b)}: ${reason}.`);
   let fixed = 0;
 
-  // Several wrong rows for one symbol, day and ratio (and no right one) would apply the split once
-  // each: keep the first and delete the other copies, like a wrong row that has a right one stored.
-  const group = (b: Bad) => `${b.row.assetSymbol}|${day(b.row.date)}|${b.ratio}`;
-  const groups = new Set<string>();
-  const copy = (b: Bad) => groups.size === groups.add(group(b)).size;
-  const duplicates = bad.filter((b) => heldRight(b) || copy(b));
+  // Several wrong rows for one split (same symbol and day, ratios within 1e-3 of each other, as in
+  // `heldRight`) would apply it once each: keep the first and delete the other copies, like a wrong
+  // row that has a right one stored. A group is named by the ratio of its first row.
+  const keys = new Map<Bad, string>();
+  const firstOf: Bad[] = [];
+  for (const b of bad) {
+    const head = firstOf.find(
+      (f) =>
+        f.row.assetSymbol === b.row.assetSymbol && day(f.row.date) === day(b.row.date) && Math.abs(b.ratio - f.ratio) <= 1e-3 * f.ratio,
+    );
+    if (!head) firstOf.push(b);
+    keys.set(b, `${b.row.assetSymbol}|${day(b.row.date)}|${(head ?? b).ratio}`);
+  }
+  const group = (b: Bad) => keys.get(b)!;
+  const held = new Set(bad.filter(heldRight).map(group));
+  const seen = new Set<string>();
+  const extra = new Set(bad.filter((b) => !held.has(group(b)) && seen.size === seen.add(group(b)).size));
+  const duplicates = bad.filter((b) => held.has(group(b)) || extra.has(b));
   const blocked = new Set<string>();
   if (duplicates.length > 0) {
     try {
       await importer.deleteRows(duplicates.map((b) => b.row.id as string));
       for (const b of duplicates) {
-        fixedOne(b);
-        fixed++;
+        // A copy deleted because another wrong copy is kept is not a fix of its own: the kept row is.
+        if (extra.has(b)) log.push(`Deleted an extra copy of the ${b.row.assetSymbol} split of ${day(b.row.date)}.`);
+        else {
+          fixedOne(b);
+          fixed++;
+        }
       }
     } catch (e) {
       // The kept row of a group stays as it is: patched beside its copies it would be one split too many.
@@ -580,7 +596,8 @@ export async function healSplitRatios(
     fixed++;
   }
   for (const u of unsaved) failed(toPatch.find((b) => b.row.id === u.update.id)!, u.reason);
-  // Whatever was stored sets off a recalculation: the check against Trading 212 has to wait for it.
+  // Whatever was stored sets off a recalculation: the check against Trading 212 has to wait for it
+  // (`deleteRows` sets this itself).
   if (fixed > 0) importer.lastWriteAt = Date.now();
   return fixed;
 }

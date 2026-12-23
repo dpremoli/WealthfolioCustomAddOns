@@ -103,13 +103,32 @@ describe("FakeWealthfolio transfer links", () => {
   it("answers an update with an invalid date in `errors`, and stores nothing of that call", async () => {
     const { host, out, inn } = await setup(["WITHDRAWAL", "DEPOSIT"]);
     const good = { id: out.id, accountId: "a", activityType: "WITHDRAWAL", activityDate: "2026-10-30", comment: "good" };
-    for (const activityDate of ["not-a-date", ""]) {
+    // The real host (3.11.0 and 3.14.0 alike) takes only YYYY-MM-DD or ISO 8601, and a day that exists: what
+    // `new Date(...)` reads (a US date, a year, 30 February) is refused.
+    for (const activityDate of ["not-a-date", "", "10/30/2026", "2026-02-30", "2026-02-29", "2026-13-01", "2026", "2026-10-30T25:00:00Z", new Date("nope")]) {
       const bad = { id: inn.id, accountId: "b", activityType: "DEPOSIT", activityDate, comment: "changed" };
       const result = await host.ctx.api.activities.saveMany({ updates: [good, bad] as never });
       expect(result.errors).toEqual([expect.objectContaining({ id: inn.id, action: "update" })]);
       expect(result.updated).toEqual([]);
       expect(host.rows("a")[0]).toMatchObject({ comment: "out" });
       expect(host.rows("b")[0]).toMatchObject({ comment: "in", date: new Date("2026-10-30") });
+    }
+  });
+
+  it("accepts a Date, a plain day and an ISO time, and a day that exists (29 February of a leap year)", async () => {
+    const { host, inn } = await setup(["WITHDRAWAL", "DEPOSIT"]);
+    for (const [sent, stored] of [
+      [new Date("2026-11-02T08:15:00.000Z"), "2026-11-02T08:15:00.000Z"],
+      ["2028-02-29", "2028-02-29T00:00:00.000Z"],
+      ["2026-11-03T15:30:00.123Z", "2026-11-03T15:30:00.123Z"],
+      ["2026-11-03T15:30:00+01:00", "2026-11-03T14:30:00.000Z"],
+      ["2026-11-03T15:30", "2026-11-03T15:30:00.000Z"],
+    ] as const) {
+      const result = await host.ctx.api.activities.saveMany({
+        updates: [{ id: inn.id, accountId: "b", activityType: "DEPOSIT", activityDate: sent, comment: "in" }] as never,
+      });
+      expect(result.errors).toEqual([]);
+      expect(host.rows("b")[0]!.date.toISOString()).toBe(stored);
     }
   });
 

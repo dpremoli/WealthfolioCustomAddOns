@@ -6,6 +6,7 @@ import { audit, type Check, type Finding, type Undecided } from "./audit";
 import { openPage, setTheme, themeProblem } from "./open";
 import { ADDONS, markers, pageKey, pages, type PageRef } from "./pages";
 import { fillPage, seed } from "./seeds";
+import { staleKnownIssues } from "./stale-issues";
 import { uiKnownIssues } from "./ui-known-issues";
 
 // The design rules of `DESIGN.md` that a browser can decide, on every page of every add-on, in the real
@@ -92,11 +93,15 @@ test("every page keeps the design rules", async ({ browser }) => {
   const problems: string[] = [];
   const accepted = new Set<string>();
   const unopened = new Set<string>();
+  // The looks each page was audited in: a known issue is called gone only for a page audited in every one.
+  const audited = new Map<string, Set<string>>();
   const stopped = () => unopened.size >= MAX_UNOPENED;
   // Contrast axe could not decide, over every look (see `Undecided`): logged at the end, not a finding.
   const undecided: Undecided = {};
 
   const record = (p: PageRef, look: Look, findings: Finding[]) => {
+    const seen = audited.get(pageKey(p)) ?? new Set<string>();
+    audited.set(pageKey(p), seen.add(`${look.state} ${look.width}px ${look.theme}`));
     for (const f of findings) {
       const key = `${pageKey(p)} ${f.check}`;
       if (key in uiKnownIssues) {
@@ -185,8 +190,10 @@ test("every page keeps the design rules", async ({ browser }) => {
       `stopped early: ${unopened.size} pages failed to open (${[...unopened].join(", ")}); the rest were not looked at, so these are the findings so far`
     );
   } else {
-    for (const key of Object.keys(uiKnownIssues)) {
-      if (!accepted.has(key)) problems.push(`known issue that no longer occurs, delete it from ui-known-issues.ts: ${key}`);
+    // Only for pages looked at in every look: one that failed to open, threw or showed the wrong theme
+    // already has its problem above, and its known issue may only have gone unseen.
+    for (const key of staleKnownIssues(Object.keys(uiKnownIssues), accepted, audited)) {
+      problems.push(`known issue that no longer occurs, delete it from ui-known-issues.ts: ${key}`);
     }
   }
   expect(problems, "findings of the page checks").toEqual([]);

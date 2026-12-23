@@ -89,6 +89,24 @@ export interface FakeAccount {
 
 const CASH_TYPES = new Set(["DEPOSIT", "WITHDRAWAL", "INTEREST", "FEE", "TAX", "CREDIT"]);
 const ASSET_TYPES = new Set(["BUY", "SELL", "DIVIDEND", "SPLIT"]);
+/**
+ * An update's `activityDate` as the host reads it: a Date, `YYYY-MM-DD`, or that with an ISO 8601 time
+ * (`T15:30`, seconds, fraction, `Z` or an offset), and the day has to exist. Anything else, which
+ * `new Date(...)` would still read (`10/30/2026`, `2026`, `2026-02-30`), is an invalid date (an
+ * Invalid Date here).
+ */
+function activityDate(v: unknown): Date {
+  if (v instanceof Date) return new Date(v.getTime());
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.exec(String(v));
+  if (!m) return new Date(NaN);
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const day = new Date(Date.UTC(y, mo - 1, d));
+  if (day.getUTCFullYear() !== y || day.getUTCMonth() !== mo - 1 || day.getUTCDate() !== d) return new Date(NaN);
+  // No zone means UTC, whatever the machine's zone is (a bare `T15:30` would read as local time).
+  const text = String(v).replace(" ", "T");
+  return new Date(/T/.test(text) && !/(Z|[+-]\d{2}:?\d{2})$/.test(text) ? `${text}Z` : text);
+}
+
 /** The activity types the host knows (the SDK's `ACTIVITY_TYPES`); an update with any other throws. */
 const ACTIVITY_TYPES = new Set([
   ...ASSET_TYPES,
@@ -231,7 +249,7 @@ export class FakeWealthfolio {
         continue;
       }
       // The date is stored as `import` stores one.
-      const when = u.activityDate === undefined ? undefined : new Date(u.activityDate as string | Date);
+      const when = u.activityDate === undefined ? undefined : activityDate(u.activityDate);
       if (when && Number.isNaN(when.getTime())) {
         errors.push({ id: row.id, action: "update", message: "Activity error: Invalid data: Invalid date format. Expected ISO 8601/RFC3339 or YYYY-MM-DD" });
         continue;

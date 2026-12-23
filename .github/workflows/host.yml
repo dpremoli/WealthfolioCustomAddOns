@@ -5,7 +5,9 @@ name: Host
 # - Weekly: the newest image (`latest`), so a host change shows before the pinned version moves.
 # - By hand: any version x.y.z. 3.11.0 is the minimum the manifests declare; four contract scenarios are
 #   known to fail there: `linked-type-change`, `unlink-then-delete`, `update-unknown-id` and
-#   `save-many-is-atomic` (it throws where 3.14.0 returns an entry in `errors`).
+#   `save-many-is-atomic` (it throws where 3.14.0 returns an entry in `errors`). The page audit also finds
+#   `revolut:/import` contrast 1.85:1 at 360px, dark, filled there: a button, drawn by that host's own
+#   stylesheet, which the add-on does not change.
 # Not called by release.yml: the pull request ran it. Never pull_request_target: a pull request from a
 # fork runs its own code here, with a read-only token and no secrets.
 on:

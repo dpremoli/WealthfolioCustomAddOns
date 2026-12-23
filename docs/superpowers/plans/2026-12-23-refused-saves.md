@@ -145,9 +145,14 @@ the log and the CSV notes. `stripRefTags` with one refused row cleans the others
   `importer.lastWriteAt`, so the check against Trading 212 waits for the recalculation, as it does today.
   If the account already holds the right split too (same symbol and day, amount within 1e-3 of the ratio; an earlier
   version's refused delete leaves this), delete the wrong row with `deleteRows` instead: patching it would apply the
-  split twice. Catch a refusal and log it. Several wrong rows for the same symbol, day and ratio with no right one
-  are the same case: keep and patch the first, delete the others the same way, and if that delete is refused patch
-  none of that group, so it never ends with two right ones. Log what was stored before the amount is changed.
+  split twice. Catch a refusal and log it. Wrong rows for one split with no right one stored are the same case:
+  rows of one symbol and day whose ratios are within 1e-3 of each other (relative, as for the right split; not by
+  rounding, which a boundary would split) are one split, while really different splits stay apart. Keep and patch
+  the first, delete the others the same way, and if that delete is refused patch none of that group, so it never ends
+  with two right ones. A wrong row deleted because the right split is stored is logged "Fixed" and counted; an extra
+  copy deleted because another wrong copy is kept is logged `Deleted an extra copy of the <symbol> split of <day>.`
+  and not counted (the kept row's patch is the fix, and may still be refused). Any delete that was accepted also sets
+  `importer.lastWriteAt`. Log what was stored before the amount is changed.
 - `deleteRows` and a `healPennyRates` that fixed something (in `syncOne`) also set `importer.lastWriteAt`, for the
   same reason. The only other reader is `fundExistingCardRows`, which reloads both accounts when it is not 0: an
   extra reload only re-reads what the host holds.
@@ -166,7 +171,10 @@ Update `WRONG` and its comment, and say why in the PR. The overlap itself stays 
 
 **Tests:** one missing trade among good ones: the others are fixed and only they are counted; the update carries
 the comment. A split is patched and keeps its id; a refused one logs no "Fixed", does not throw, and the next run
-repairs it. With the wrong and the right split both stored, one is left and the holding is right. A refused delete of orphaned funding never logs "deleted" and adds no second pair. `deleteRows`
+repairs it. With the wrong and the right split both stored, one is left and the holding is right. Two wrong rows
+with ratios 0.9599999952 and 0.96 are one split, in either order (one is kept; if the delete is refused neither is
+patched); a wrong 0.96 and a wrong 20 on one day stay two. An extra copy is logged as deleted, never "Fixed", and
+only the patched row is counted, also when its patch is refused. A refused delete of orphaned funding never logs "deleted" and adds no second pair. `deleteRows`
 forgets a linked partner it was not given, and nothing when refused. Two refund pairs on one day, linked crosswise,
 end with one funding pair for the one refund left.
 

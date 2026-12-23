@@ -53,8 +53,15 @@ async function newInstance(): Promise<RunSync> {
   return (await import("./sync")).runSync;
 }
 
+/**
+ * Each test loads the add-on's modules several times (`vi.resetModules`, then a fresh import for every
+ * instance, baseline included). On a slow or busy machine that outlasts Vitest's default 5 s limit,
+ * which failed this test in a full `pnpm check`, so it gets 30 s.
+ */
+const SLOW_MODULES_MS = 30_000;
+
 describe("two instances syncing at once", () => {
-  it("store every transaction twice", async () => {
+  it("store every transaction twice", { timeout: SLOW_MODULES_MS }, async () => {
     await knownBug(`${FILE}#two instances at once`, REASON, async () => {
       // Baseline: the same two syncs one after the other give one sync's rows, and both really fetched.
       const [first, second] = [await newInstance(), await newInstance()];

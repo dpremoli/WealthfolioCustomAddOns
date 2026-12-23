@@ -7,6 +7,9 @@ description: This repo's process for taking a change from idea to a green pull r
 You are the main session. Do stages 0, 7 and 8 yourself. Start every other stage with the Agent tool
 (`subagent_type` = the agent's name); the agent file sets its model and effort, so don't override them.
 Give an agent the request, the paths it needs and the previous stage's output, not your opinion.
+Agents never commit. You commit after stages 3, 4 and 6 (`git add -A && git commit`), because "the diff" is
+always `git diff origin/main...HEAD`: an uncommitted change is not in it. Give agents that command. An agent
+that is given an empty diff says so and stops; commit and start it again.
 
 **0. Look around.** `git fetch`, `git worktree list`, `gh pr list`, and `git status -s` in each worktree.
 Work in your own worktree, branched from `origin/main`. If another session is changing a file you need,
@@ -14,7 +17,8 @@ agree it with that session or the user first.
 
 **Choose the size.** Stage 0 always runs. Then:
 - *No product change* (README, docs/, comments, new tests): stages 3, 7, 8. This does **not** include CLAUDE.md,
-  DESIGN.md, `.claude/`, `tooling/`, workflows, `package.json` or the known-gap lists.
+  DESIGN.md, `.claude/`, `tooling/`, workflows, `package.json` or the known-gap lists. If 7 or 8 sends you
+  to stage 6 at this size, ship-code-reviewer checks the fix.
 - *Small fix* (one add-on, about 50 lines): 3, 5, 6, 7, 8.
 - *Anything else*: every stage. Always every stage for the kit, importing, reconciling, transfer links,
   deleting activities, storage keys or migrations, manifest permissions, and workflows.
@@ -23,14 +27,14 @@ agree it with that session or the user first.
 | --- | --- | --- | --- | --- |
 | 1 Plan | ship-planner (opus) | the request, relevant docs | tasks, files, a test for each | only the user can answer something |
 | 2 Red-team | ship-red-team (sonnet) | the request, the plan | objections, each with a failure case and a severity | a blocker is still open after one revision: send the objections to ship-planner once, then ship-red-team rechecks once |
-| 3 Code | ship-coder (sonnet) | the plan, or the bug | a failing test, then code, with the commands run | the same failure survives three attempts |
+| 3 Code | ship-coder (sonnet) | the plan, or the bug | a failing test first where behaviour changes (not for a README edit), then code; for a user-facing add-on change, `pnpm bump <addon> <level>` once, here (level: patch, minor or major); the commands run | the same failure survives three attempts |
 | 4 Simplify | ship-simplifier (sonnet) | the diff | a smaller diff, same tests | a test result changes: undo that change and go on |
 | 5 Review | ship-code-reviewer (opus), and ship-design-reviewer (opus) if a page, component or its text changed; start them together | the diff, the plan | findings, each with a severity | — (no blockers or majors: skip 6) |
 | 6 Fix | ship-coder (sonnet) | the blockers and majors | fixes; the reviewer who found them checks them | two rounds of 5 and 6 leave a blocker or major |
 
-**7. Check locally.** `pnpm check` (over 5 minutes on the NAS: run it in the background). Also
-`pnpm test:host` if pages or host calls changed and Docker is available; if not, say CI will run it.
-User-facing change? `pnpm bump <addon> <patch|minor|major>`. On a failure, go to 6 with the failure as the finding.
+**7. Check locally.** `pnpm check` (over 5 minutes on a slow machine: run it in the background), then
+`pnpm bundle && pnpm check:rules`. Also `pnpm test:host` if pages or host calls changed and Docker is
+available; if not, say CI will run it. On a failure, go to 6 with the failure as the finding.
 
 **8. Push and watch.** Merge `origin/main` in if it moved, and repeat 7. Push, open the PR, run
 `gh pr checks <n> --watch`. On red, read `gh run view <id> --log-failed`, reproduce it, go to 6. Rerun a job

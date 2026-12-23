@@ -1,5 +1,5 @@
 import { test, type Frame, type Page } from "@playwright/test";
-import { startHost, type Host } from "./host";
+import { removeStartedContainers, startHost, type Host } from "./host";
 
 /** Starts a host in beforeAll and stops it in afterAll: one per spec file. */
 export function useHost(): () => Host {
@@ -7,9 +7,14 @@ export function useHost(): () => Host {
   test.beforeAll(async () => {
     host = await startHost();
   });
-  // afterAll runs after a failed test too, so a failure does not leave a container behind.
+  // afterAll runs after a failed test too, so a failure does not leave a container behind. A start that
+  // was cut short has no host to stop, so what this process started and did not stop goes as well.
   test.afterAll(async () => {
-    await host?.stop();
+    try {
+      await host?.stop();
+    } finally {
+      removeStartedContainers();
+    }
   });
   return () => {
     if (!host) throw new Error("the host is not running: call it inside a test, not at load time");

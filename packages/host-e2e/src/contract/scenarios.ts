@@ -13,7 +13,13 @@ export interface Helpers {
   daysAgo(n: number): string;
   /** How many days before today a stored date is. */
   ago(stored: unknown): number | null;
-  /** "refused" when the host throws; the value otherwise. A `TypeError` is our bug, so it is rethrown. */
+  /**
+   * "refused" when the host throws; the value otherwise. Only a `TypeError` is rethrown, as our own bug,
+   * and that is a guard for the fake side alone: on the real host the bridge turns every failure into a plain
+   * `Error` (a misspelt function, missing arguments, a TypeError inside the host), so it can pass for a refusal.
+   * A scenario that expects a refusal therefore also makes a call through the same function that must succeed
+   * (the "control"), with no `refused` around it: if that throws, the scenario crashes instead of passing.
+   */
   refused<T>(p: Promise<T>): Promise<T | "refused">;
 }
 
@@ -28,7 +34,21 @@ export interface Scenario {
 
 export type Outcome = { value: unknown } | { threw: string };
 
-export const SCENARIO_TIMEOUT_MS = 10_000;
+/** What one scenario may take, hung ones included. The real-host spec's wait is this times the number of scenarios. */
+export const SCENARIO_TIMEOUT_MS = 5_000;
+
+/**
+ * Throws when there is nothing to compare, or an id is used twice. An empty list would pass every
+ * loop over it, on the fake host and on the real one alike, and show a green run that checked nothing.
+ */
+export function assertScenarios(list: readonly Pick<Scenario, "id">[]): void {
+  if (list.length === 0)
+    throw new Error("there are no contract scenarios: nothing would be compared");
+  const ids = list.map((s) => s.id);
+  const twice = ids.filter((id, i) => ids.indexOf(id) !== i);
+  if (twice.length > 0)
+    throw new Error(`scenario ids used twice: ${[...new Set(twice)].join(", ")}`);
+}
 
 export function makeHelpers(ctx: AddonContext, today: Date): Helpers {
   let made = 0;
@@ -51,7 +71,8 @@ export function makeHelpers(ctx: AddonContext, today: Date): Helpers {
       try {
         return await p;
       } catch (error) {
-        // Our own mistake (a missing function, say) is not the host saying no.
+        // Catches our own mistake on the fake side (a missing function, say). The real host's bridge doesn't
+        // pass a TypeError on, so a misspelt call or missing arguments look like a refusal there: see `refused` above.
         if (error instanceof TypeError) throw error;
         return "refused";
       }
@@ -354,14 +375,32 @@ export const scenarios: Scenario[] = [
   {
     id: "linked-type-change",
     rule: "changing the type of a linked leg is refused and stores nothing",
-    expected: { refused: true, types: ["TRANSFER_OUT"] },
+    expected: {
+      control: { errors: 0, types: ["WITHDRAWAL"] },
+      refused: true,
+      types: ["TRANSFER_OUT"],
+    },
     async run(ctx, h) {
+      // Control: the same call with the same kind of update, a new type, on a row that is not a transfer
+      // leg must go through. (A transfer leg is not a control: the host refuses a new type for any of
+      // them, the unlinked-looking pair that `import` links by itself included.)
+      const plain = await h.account();
+      const when = h.daysAgo(10);
+      await ctx.api.activities.import([cash(plain, "DEPOSIT", 50, "plain", when)]);
+      const [stored] = await ctx.api.activities.getAll(plain);
+      const accepted = await ctx.api.activities.saveMany({
+        updates: [retype(stored!, "WITHDRAWAL", when)],
+      });
       const p = await unlinkedPair(ctx, h);
       await ctx.api.activities.linkTransfer(p.out.id, p.inn.id);
       const answer = await h.refused(
         ctx.api.activities.saveMany({ updates: [retype(p.out, "WITHDRAWAL", p.date)] })
       );
       return {
+        control: {
+          errors: accepted.errors.length,
+          types: (await held(ctx.api, plain)).map((r) => r[0]),
+        },
         refused: answer === "refused" || answer.errors.length > 0,
         types: (await held(ctx.api, p.from)).map((r) => r[0]),
       };
@@ -462,12 +501,16 @@ export const scenarios: Scenario[] = [
   {
     id: "storage-limits",
     rule: "storage refuses a value over 244 KB and a key with a slash; a missing key is null",
-    expected: { tooBig: "refused", badKey: "refused", missing: null },
+    expected: { control: "x", tooBig: "refused", badKey: "refused", missing: null },
     async run(ctx, h) {
       const storage = ctx.api.storage;
       const verdict = async (p: Promise<unknown>) =>
         (await h.refused(p)) === "refused" ? "refused" : "stored";
+      // Control: `set` with a small value and a plain key must store it, so a refusal below is about the
+      // size and the key, not about a misspelt call or missing arguments.
+      await storage.set("contract-small", "x");
       return {
+        control: await storage.get("contract-small"),
         tooBig: await verdict(storage.set("contract-big", "x".repeat(300 * 1024))),
         badKey: await verdict(storage.set("a/b", "x")),
         missing: await storage.get("contract-never-set"),
@@ -477,11 +520,13 @@ export const scenarios: Scenario[] = [
   {
     id: "undeclared-call",
     rule: "a function the manifest does not declare is refused",
-    expected: { getHoldings: "refused" },
+    expected: { getAll: "answered", getHoldings: "refused" },
     async run(ctx, h) {
       const a = await h.account();
+      // Control: a call the manifest does declare, with the same kind of argument, must be answered.
+      await ctx.api.activities.getAll(a);
       const answer = await h.refused(ctx.api.portfolio.getHoldings(a));
-      return { getHoldings: answer === "refused" ? "refused" : "answered" };
+      return { getAll: "answered", getHoldings: answer === "refused" ? "refused" : "answered" };
     },
   },
   {

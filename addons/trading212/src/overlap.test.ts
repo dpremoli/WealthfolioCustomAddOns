@@ -2,7 +2,8 @@
  * Two syncs at once against one fake Wealthfolio: two instances of the add-on (two browser tabs, each
  * with its own copy of the module) and one instance started twice (a manual sync during the
  * background one). Nothing makes the second wait for the first, so both read the same empty
- * account, and both store everything. These tests record that wrong answer (see `knownBug`) and
+ * account. Measured: trades, deposits, dividends and interest are still stored once, but card spending
+ * and its funding transfers are stored twice. These tests record that wrong answer (see `knownBug`) and
  * turn red with good news once a lock makes the overlapping run give what one sync gives, whether
  * the lock makes the second sync wait or refuses it.
  */
@@ -201,7 +202,13 @@ const reportedErrors = (r: Awaited<ReturnType<RunSyncAll>>) =>
 
 const FILE = "addons/trading212/src/overlap.test.ts";
 const REASON =
-  "nothing makes the second sync wait for the first (or refuses it), so both store everything, until the add-on has a lock shared between tabs";
+  "nothing makes the second sync wait for the first (or refuses it), so both store the card spending and its funding transfers, until the add-on has a lock shared between tabs";
+/**
+ * Each test loads the add-on's modules several times (`vi.resetModules` and a fresh import for every
+ * instance, baseline included) and syncs 109 rows more than once. On a slow or busy machine that outlasts
+ * Vitest's default 5 s limit, which failed these tests in a full `pnpm check`, so they get 30 s.
+ */
+const SLOW_MODULES_MS = 30_000;
 /**
  * Measured: 100 rows too many, all card spending. A second card account holds the 25 spends again with 50 funding
  * transfers in, and Invest holds each of the 25 transfers out twice. The 50 duplicate keys are those transfers
@@ -238,25 +245,33 @@ describe("the Trading 212 mock", () => {
 });
 
 describe("overlapping syncs", () => {
-  it("two instances at once store everything twice", async () => {
-    await knownBug(`${FILE}#two instances at once`, REASON, async () => {
-      await expectSequentialBaseline([await newInstance(), await newInstance()]);
+  it(
+    "two instances at once store the card spending twice",
+    { timeout: SLOW_MODULES_MS },
+    async () => {
+      await knownBug(`${FILE}#two instances at once`, REASON, async () => {
+        await expectSequentialBaseline([await newInstance(), await newInstance()]);
 
-      const host = newHost();
-      const [a, b] = [await newInstance(), await newInstance()];
-      await settleOverlap([a(host.ctx, {}), b(host.ctx, {})], reportedErrors);
-      return { actual: tallyStored(host), today: WRONG, correct: RIGHT };
-    });
-  });
+        const host = newHost();
+        const [a, b] = [await newInstance(), await newInstance()];
+        await settleOverlap([a(host.ctx, {}), b(host.ctx, {})], reportedErrors);
+        return { actual: tallyStored(host), today: WRONG, correct: RIGHT };
+      });
+    }
+  );
 
-  it("one instance started twice (manual plus background) stores everything twice", async () => {
-    await knownBug(`${FILE}#one instance started twice`, REASON, async () => {
-      const one = await newInstance();
-      await expectSequentialBaseline([one, one]);
+  it(
+    "one instance started twice (manual plus background) stores the card spending twice",
+    { timeout: SLOW_MODULES_MS },
+    async () => {
+      await knownBug(`${FILE}#one instance started twice`, REASON, async () => {
+        const one = await newInstance();
+        await expectSequentialBaseline([one, one]);
 
-      const host = newHost();
-      await settleOverlap([one(host.ctx, {}), one(host.ctx, {})], reportedErrors);
-      return { actual: tallyStored(host), today: WRONG, correct: RIGHT };
-    });
-  });
+        const host = newHost();
+        await settleOverlap([one(host.ctx, {}), one(host.ctx, {})], reportedErrors);
+        return { actual: tallyStored(host), today: WRONG, correct: RIGHT };
+      });
+    }
+  );
 });

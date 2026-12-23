@@ -1,6 +1,6 @@
 import type { AddonContext } from "@wealthfolio/addon-sdk";
 import { describe, expect, it } from "vitest";
-import { runScenario, type Scenario } from "./scenarios";
+import { assertScenarios, runScenario, type Scenario } from "./scenarios";
 
 const ctx = {} as AddonContext;
 const make = (run: Scenario["run"]): Scenario => ({ id: "demo", rule: "r", expected: null, run });
@@ -36,5 +36,19 @@ describe("running one scenario", () => {
         ctx
       )
     ).toEqual({ value: 1 });
+  });
+});
+
+describe("the scenario list", () => {
+  it("an empty list is an error, not a green run that checked nothing", () => {
+    expect(() => assertScenarios([])).toThrow(/no contract scenarios/);
+  });
+
+  it("an id used twice is an error", () => {
+    expect(() => assertScenarios([{ id: "a" }, { id: "b" }, { id: "a" }])).toThrow(/a/);
+  });
+
+  it("a list of distinct ids is fine", () => {
+    expect(() => assertScenarios([{ id: "a" }, { id: "b" }])).not.toThrow();
   });
 });

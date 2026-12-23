@@ -43,6 +43,10 @@ Merge order for the user: **#35, #36, #37, PR 1, PR 2.**
   `linked-type-change`, `unlink-then-delete`).
 - [ ] Add the `corrected-payslip` scenario (Task 2).
 - [ ] Record changed wrong answers again, and explain each in the PR text.
+- [ ] #37 leaves the Payslips page with no palette class, which makes the `PAPER_PAGES` entry in
+  `tooling/check-rules.mjs` stale and fails the check on it: delete the entry.
+- [ ] #36 and #37 both edit Trading 212's `manifest.json` and conflict there. Keep #36's `unlinkTransfer`
+  permission in the merge, and #37's changes besides.
 - [ ] Add `&& pnpm check:rules` to the end of the `check` script, which #37 has edited.
 - [ ] Mention `check:rules` beside `check:classes` in CLAUDE.md. `pnpm check` and both CI jobs pass.
 
@@ -99,7 +103,7 @@ export async function openAddon(page: Page, host: Host, addonId: string, path: s
   plugins, and the kit's source needs the rest to type-check.
 
 **Behaviour:**
-- `docker run -d --rm --pull=never --label wf-addons-e2e -p 127.0.0.1::8088 --tmpfs /data:uid=1000,gid=1000`,
+- `docker run -d --rm --pull=never --name <chosen> --label wf-addons-e2e -p 127.0.0.1::8088 --tmpfs /data:uid=1000,gid=1000`,
   with `WF_AUTH_REQUIRED=false`, a random `WF_SECRET_KEY`, and `HTTP_PROXY`/`HTTPS_PROXY=http://127.0.0.1:9`.
 - `pull-image.ts` is Playwright's `globalSetup`: it runs `docker pull` once, before any test and its time limit.
 - Port from `docker port <id>`; wait up to 30 s for `/api/v1/healthz`; check `docker inspect` for mounts; then
@@ -107,7 +111,10 @@ export async function openAddon(page: Page, host: Host, addonId: string, path: s
 - `assertThrowaway()` reads the accounts with **`includeArchived=true`** and the installed add-ons. Any
   accounts or add-ons, any status other than 2xx, or a body that isn't a JSON array: throw
   "not a throwaway Wealthfolio: stopped before writing". The host ignores `include_archived`.
-- If anything fails after the container starts, `startHost` removes it before throwing.
+- If anything fails after the container starts, `startHost` removes it before throwing. The container gets a
+  name this process chooses (`wf-e2e-<pid>-<random>`), recorded before `docker run` and replaced by the id once it
+  answers. Stop, `exit` and SIGINT/SIGTERM/SIGHUP remove what is recorded and nothing else, so Ctrl-C during
+  the start leaves no container (`host.test.ts` covers it, and so does a real Ctrl-C 0.4 s into a run).
 - Playwright: 2 workers, no retries, 60 s a test, 10 s an expectation, `timezoneId: "Europe/London"`, trace and
   screenshot on failure.
 - Package scripts: `type-check`; `test`, which is
@@ -127,7 +134,7 @@ export async function openAddon(page: Page, host: Host, addonId: string, path: s
   `the guard sees an archived account`: create one, archive it, and `assertThrowaway()` must throw.
 - [ ] After a run, `docker ps -a --filter label=wf-addons-e2e` is empty, including after a failed test.
 
-The NAS has no local browser. This works there (tested):
+A slow machine with no local browser can use a Playwright server in Docker. This works (tested):
 `docker run -d --rm --network host mcr.microsoft.com/playwright:v1.49.1-noble npx -y playwright@1.49.1 run-server --port 34771 --host 127.0.0.1`,
 then run the tests with `PW_TEST_CONNECT_WS_ENDPOINT=ws://127.0.0.1:34771/`.
 
@@ -142,10 +149,11 @@ export interface Scenario { id: string; rule: string; expected: unknown;
   run(ctx: AddonContext, h: Helpers): Promise<unknown> }
 export interface Helpers { account(type?: string): Promise<string>;   // a new account for this scenario
   daysAgo(n: number): string;                                         // from one "today", fixed at the start
-  refused(p: Promise<unknown>): Promise<unknown> }                    // "refused", or the value; rethrows a TypeError
+  refused(p: Promise<unknown>): Promise<unknown> }                    // "refused", or the value; rethrows a TypeError, which only
+                                                                      // the fake side raises: see "controls", below
 export type Outcome = { value: unknown } | { threw: string };
 export const scenarios: Scenario[];
-/** One scenario, in its own try/catch, 10 s at most ("timed out"). Never throws. */
+/** One scenario, in its own try/catch, 5 s at most ("timed out"). Never throws. */
 export function runScenario(s: Scenario, ctx: AddonContext): Promise<Outcome>;
 
 // known-gaps.ts: scenario id → why, and what the fake host answers today
@@ -186,6 +194,14 @@ Every result below was seen on the real 3.14.0 in the spike:
 `corrected-payslip` needs payslip data written out as an object. The add-on's `test-utils.ts` imports
 `node:zlib`, which can't be bundled for a browser.
 
+- **Controls.** `h.refused` only rethrows a `TypeError`, and the real host's bridge passes none on (a misspelt
+  function or missing arguments arrive as a plain `Error`), so a scenario that expects a refusal also makes a
+  call through the same function that must succeed, unwrapped: `link-needs-transfer-types`,
+  `linked-type-change` (a new type for a deposit), `storage-limits` (a small value), `undeclared-call` (a
+  declared `activities.getAll`). Confirm any changed `expected` on the real host. Seen there: 3.14.0's `import`
+  already links a same-day `TRANSFER_OUT`/`TRANSFER_IN` pair, so `unlinkedPair` is linked before `linkTransfer`
+  and that scenario's "linked" shows only that the call is accepted; and the host refuses a new type for
+  any transfer leg, which is why `linked-type-change`'s control is a deposit, not an unlinked leg.
 - [ ] `known-gaps.test.ts`: `a gap for an unknown scenario id fails`; `an unlisted disagreement fails`;
   `a refusal helper doesn't hide a crash`.
 - [ ] `fake.test.ts` passes with exactly the gaps in the spec's table, under both time zones.
@@ -203,9 +219,12 @@ Every result below was seen on the real 3.14.0 in the spike:
   `addonViteConfig` itself would replace the whole `build` section.
 - It is built, checked with `checkBundleFile`, and zipped into a temporary folder. It is outside `addons/`, so
   `release-plan.mjs` never sees it.
-- [ ] `real.spec.ts`: one page load in `beforeAll`, then one test per scenario. No gaps are allowed here.
-- [ ] Prove it: change one `expected`, see that test alone fail; make one scenario throw, see the others still
-  report; restore both.
+- [ ] `real.spec.ts`: one test, one page load, one `expect.soft` per scenario labelled `id: rule`. No gaps are
+  allowed here. Not a test per scenario: each failure would restart the worker, start a new host and rerun all.
+  The wait is `scenarios.length * SCENARIO_TIMEOUT_MS + 20 s`, longer than every scenario timing out in turn.
+  An empty scenario list fails (`assertScenarios`), here and in `fake.test.ts`.
+- [ ] Prove it: break two `expected` values: both are reported and one host starts (`docker events`); make one
+  scenario throw, see the others still report; restore.
 
 ### Task 6: Rules check
 
@@ -216,7 +235,7 @@ with `Problem { file, line?, doc, message }`; `doc` is a document and heading, n
 prints them, exits 1 on any problem, and sets `requireBundles` when `CI=true`.
 
 - The checks are the spec's table D. One `ts.createProgram` over all four `addon.tsx` files: a program per
-  add-on took minutes on the NAS, one took about 20 seconds.
+  add-on took minutes on a slow machine, one took about 20 seconds.
 - Load `typescript` and the SDK's `dist/permissions.js` from `packages/addon-kit/node_modules`
   (the SDK's `exports` map refuses `require.resolve`).
 - Map each SDK interface to its category (`MarketDataAPI` → `market-data`, `ExchangeRatesAPI` → `currency`,
@@ -267,7 +286,7 @@ rows of a single sync (109 for Trading 212) and no duplicates.
 - [ ] Trading 212, two instances, and one instance started twice (manual plus background): both duplicate
   today, 209 rows with 50 duplicate keys. Wrap both in `knownBug`, with the missing
   shared lock as the reason.
-- [ ] Monzo, two instances: not measured yet. The lock session needs the answer: report it, and use `knownBug`
+- [ ] Monzo, two instances: not measured yet. Whoever adds the lock needs the answer: report it, and use `knownBug`
   only if it fails.
 - Monzo, one instance, is already covered in `sync.test.ts`; don't repeat it.
 
@@ -313,6 +332,8 @@ description: This repo's process for taking a change from idea to a green pull r
 
 Run the stages in order. Each stage is an agent from `.claude/agents/`, which sets its model and
 effort: don't override them. Give an agent the files and the previous stage's output, not your opinion.
+Agents never commit. You commit after stages 3, 4 and 6, because "the diff" is always
+`git diff origin/main...HEAD` and an uncommitted change is not in it. An agent given an empty diff says so and stops.
 
 **0. Look around (you).** `git fetch`, `git worktree list`, `gh pr list`, and `git status -s` in each
 worktree. Work in your own worktree, branched from `origin/main`. If someone is changing a file you need,
@@ -320,7 +341,8 @@ agree it with that session or the user first.
 
 **Choose the size.**
 - *No product change* (README, docs/, comments, new tests): stages 3, 7, 8. This does **not** include CLAUDE.md,
-  DESIGN.md, `.claude/`, `tooling/`, workflows, `package.json` or the known-gap lists.
+  DESIGN.md, `.claude/`, `tooling/`, workflows, `package.json` or the known-gap lists. If 7 or 8 sends you
+  to stage 6 at this size, ship-code-reviewer checks the fix.
 - *Small fix* (one add-on, about 50 lines): 3, 5, 6, 7, 8.
 - *Anything else*: every stage. Always every stage for the kit, importing, reconciling, transfer links,
   deleting activities, storage keys or migrations, manifest permissions, and workflows.
@@ -329,14 +351,14 @@ agree it with that session or the user first.
 | --- | --- | --- | --- | --- |
 | 1 Plan | ship-planner | the request, relevant docs | tasks, files, a test for each | only the user can answer something |
 | 2 Red-team | ship-red-team | the plan | objections with failure cases | a blocker survives one revision: ask the user |
-| 3 Code | ship-coder | the plan, or the bug | a failing test, then code | a test can't be made to pass |
+| 3 Code | ship-coder | the plan, or the bug | a failing test first where behaviour changes, then code; a user-facing change gets `pnpm bump`, once, here | a test can't be made to pass |
 | 4 Simplify | ship-simplifier | the diff | a smaller diff | a test result changes: undo |
 | 5 Review | ship-code-reviewer, and ship-design-reviewer if a page, component or its text changed; in parallel | the diff, the plan | findings | — |
 | 6 Fix | ship-coder | blockers and majors | fixes; the same reviewer checks them | two rounds aren't enough: ask the user |
 
-**7. Check locally (you).** `pnpm check` (over 5 minutes on the NAS: run it in the background). Also
-`pnpm test:host` if pages or host calls changed and Docker is available; if not, say CI will run it.
-User-facing change? `pnpm bump <addon> <patch|minor|major>`. On a failure, go back to 6.
+**7. Check locally (you).** `pnpm check` (over 5 minutes on a slow machine: run it in the background), then
+`pnpm bundle && pnpm check:rules`. Also `pnpm test:host` if pages or host calls changed and Docker is
+available; if not, say CI will run it. On a failure, go back to 6.
 
 **8. Push and watch (you).** Merge `origin/main` in if it moved. Push, open the PR, run
 `gh pr checks <n> --watch`. On red, read `gh run view <id> --log-failed`, reproduce it, go back to 6. Rerun a
@@ -364,10 +386,10 @@ session saves it. Bodies of at most 15 lines:
 | --- | --- | --- |
 | `ship-planner` | opus, high | Read CLAUDE.md, the add-on's docs and the code. Return ordered tasks: files, interface, the test that proves each, what may run in parallel, what is out of scope. Prefer the smallest change. List what you could not establish. |
 | `ship-red-team` | sonnet, high | Try to break the plan. For each objection: the input or sequence, the wrong result, and blocker, major or minor. Check wrong assumptions about the host, data loss, duplicates, partial failure, two tabs, old stored data, other branches' files, simpler options. Verify in the code or on the fake host. "No objections" is a valid answer. |
-| `ship-coder` | sonnet, high | Write the failing test, see it fail, make it pass. Test host behaviour on the kit's fake host. Stay inside the task's files. Report the commands you ran and their results. |
+| `ship-coder` | sonnet, high | Where behaviour changes, write the failing test, see it fail, make it pass (no test first for a README edit). Test host behaviour on the kit's fake host. Stay inside the task's files. Report the commands you ran and their results. |
 | `ship-simplifier` | sonnet, high | Use the `simplify` skill on the diff only. Same behaviour, same tests. Move code a second add-on would copy into the kit. |
 | `ship-code-reviewer` | opus, high | Review the diff for bugs and against CLAUDE.md. Each finding: file and line, the failure case, severity. Read callers. Check that the tests would fail without the change. Don't report style. |
-| `ship-design-reviewer` | opus, high | Read DESIGN.md and PRODUCT.md now, not from memory, and judge every rule there that `check:classes`, `check:rules` and `test:host` don't check. Run `/impeccable audit` on the changed files, then judge them inline against `reference/critique-rubric.md`; don't run `critique`, which needs its own agents and questions to the user. Look at the `test:host` screenshots, or say you had none. |
+| `ship-design-reviewer` | opus, high | Read DESIGN.md and PRODUCT.md now, not from memory, and look at what `check:classes`, `check:rules` and `test:host` check today, not assume; judge every rule there that none of them checks. Run `/impeccable audit` on the changed files, then judge them inline against `reference/critique-rubric.md`; don't run `critique`, which needs its own agents and questions to the user. Look at `packages/host-e2e/test-results/screens/`, or say there were none. |
 
 - [ ] Start each agent once with "Reply with your model"; confirm the model, and that a reviewer can't
   edit files.

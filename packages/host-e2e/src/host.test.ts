@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { imageRef, PINNED } from "./host-image";
-import { assertThrowaway, startHost, type Docker } from "./host";
+import { EventEmitter } from "node:events";
+import {
+  assertThrowaway,
+  installCleanupHooks,
+  removeStartedContainers,
+  startHost,
+  type Docker,
+} from "./host";
 
 const REFUSAL = /not a throwaway Wealthfolio: stopped before writing/;
 const ADDRESS = "http://127.0.0.1:49153";
@@ -8,13 +15,15 @@ const ADDRESS = "http://127.0.0.1:49153";
 afterEach(() => vi.unstubAllEnvs());
 
 /** A Docker that answers like a healthy start; `over` changes one answer. */
-function stubDocker(over: { port?: () => string; mounts?: unknown[] } = {}) {
+function stubDocker(
+  over: { id?: string; port?: () => string | Promise<string>; mounts?: unknown[] } = {}
+) {
   const calls: string[][] = [];
   const docker: Docker = async (args) => {
     calls.push(args);
     switch (args[0]) {
       case "run":
-        return "cid1\n";
+        return `${over.id ?? "cid1"}\n`;
       case "port":
         return over.port ? over.port() : "127.0.0.1:49153\n";
       case "inspect":
@@ -71,6 +80,8 @@ describe("the guard", () => {
   it.each([
     ["a 404", () => new Response("not found", { status: 404 })],
     ["a 500", () => new Response("boom", { status: 500 })],
+    // The body alone would pass as an empty list: only the status says the answer cannot be trusted.
+    ["a 500 whose body is an empty list", () => new Response("[]", { status: 500 })],
     ["an HTML page", () => new Response("<html>login</html>", { status: 200 })],
     ["an object, not a list", () => json({ accounts: [] })],
   ])("%s stops the run", async (_name, answer) => {
@@ -152,5 +163,112 @@ describe("starting and stopping", () => {
     });
     await expect(startHost({ docker, fetch: stubFetch().fetch })).rejects.toThrow(/no such port/);
     expect(removed(calls)).toBe(true);
+  });
+});
+
+describe("containers this process started", () => {
+  // The id is known the moment `docker run` returns, but a start takes a while more (the port, the
+  // health check, the guard). Ctrl-C in that time left the container running, because the caller had
+  // no host yet to stop.
+  const stalls = () => new Promise<string>(() => {});
+  const ran = (calls: string[][]) => calls.some((c) => c[0] === "run");
+
+  it("one whose start never finished is still known, so the exit cleanup removes it", async () => {
+    const { docker, calls } = stubDocker({ port: stalls });
+    void startHost({ docker, fetch: stubFetch().fetch });
+    await vi.waitFor(() => expect(ran(calls)).toBe(true));
+    const rm = vi.fn();
+    removeStartedContainers(rm);
+    expect(rm.mock.calls).toEqual([["cid1"]]);
+    removeStartedContainers(rm);
+    expect(rm, "an id is removed once").toHaveBeenCalledTimes(1);
+  });
+
+  it("one that `docker run` never reported is known by the name this process gave it", async () => {
+    // Ctrl-C reaches the docker client as well, so `docker run` can die after the daemon made the container.
+    const calls: string[][] = [];
+    const docker: Docker = (args) => {
+      calls.push(args);
+      return new Promise<string>(() => {});
+    };
+    void startHost({ docker, fetch: stubFetch().fetch });
+    await vi.waitFor(() => expect(ran(calls)).toBe(true));
+    const named = calls[0]![calls[0]!.indexOf("--name") + 1]!;
+    expect(named).toMatch(/^wf-e2e-\d+-[0-9a-f]{8}$/);
+    const rm = vi.fn();
+    removeStartedContainers(rm);
+    expect(rm.mock.calls).toEqual([[named]]);
+  });
+
+  it("a `docker run` that fails removes what it may have made, by that name", async () => {
+    const calls: string[][] = [];
+    const docker: Docker = async (args) => {
+      calls.push(args);
+      if (args[0] === "run") throw new Error("docker run failed: interrupted");
+      return "";
+    };
+    await expect(startHost({ docker, fetch: stubFetch().fetch })).rejects.toThrow(/interrupted/);
+    const named = calls[0]![calls[0]!.indexOf("--name") + 1]!;
+    expect(calls[1]).toEqual(["rm", "-f", named]);
+    const rm = vi.fn();
+    removeStartedContainers(rm);
+    expect(rm).not.toHaveBeenCalled();
+  });
+
+  it("only the ids it started are removed, and not one that was stopped already", async () => {
+    const stopped = stubDocker({ id: "cid-stopped" });
+    const running = stubDocker({ id: "cid-running", port: stalls });
+    const host = await startHost({ docker: stopped.docker, fetch: stubFetch().fetch });
+    void startHost({ docker: running.docker, fetch: stubFetch().fetch });
+    await vi.waitFor(() => expect(ran(running.calls)).toBe(true));
+    await host.stop();
+    const rm = vi.fn();
+    removeStartedContainers(rm);
+    expect(rm.mock.calls).toEqual([["cid-running"]]);
+  });
+
+  it("stopping a host twice removes its container once", async () => {
+    const { docker, calls } = stubDocker();
+    const host = await startHost({ docker, fetch: stubFetch().fetch });
+    await host.stop();
+    await host.stop();
+    expect(calls.filter((c) => c[0] === "rm")).toHaveLength(1);
+  });
+
+  it("exit removes them, and so do SIGINT, SIGTERM and SIGHUP", async () => {
+    for (const event of ["exit", "SIGINT", "SIGTERM", "SIGHUP"]) {
+      const { docker, calls } = stubDocker({ port: stalls });
+      void startHost({ docker, fetch: stubFetch().fetch });
+      await vi.waitFor(() => expect(ran(calls)).toBe(true));
+      const proc = Object.assign(new EventEmitter(), { pid: 4242, kill: vi.fn() });
+      const rm = vi.fn();
+      installCleanupHooks(proc, rm);
+      proc.emit(event);
+      expect(rm.mock.calls, event).toEqual([["cid1"]]);
+      removeStartedContainers(vi.fn()); // the next round starts from nothing
+    }
+  });
+
+  it("a signal nobody else handles is passed on, so Ctrl-C still ends the process", () => {
+    const proc = Object.assign(new EventEmitter(), { pid: 4242, kill: vi.fn() });
+    installCleanupHooks(proc, vi.fn());
+    proc.emit("SIGINT");
+    expect(proc.kill).toHaveBeenCalledWith(4242, "SIGINT");
+  });
+
+  it("a signal another handler takes (Playwright's worker) is left to that handler", () => {
+    const proc = Object.assign(new EventEmitter(), { pid: 4242, kill: vi.fn() });
+    proc.on("SIGINT", () => {});
+    installCleanupHooks(proc, vi.fn());
+    proc.emit("SIGINT");
+    expect(proc.kill).not.toHaveBeenCalled();
+  });
+
+  it("hooks are installed once per process", () => {
+    const proc = Object.assign(new EventEmitter(), { pid: 4242, kill: vi.fn() });
+    installCleanupHooks(proc, vi.fn());
+    installCleanupHooks(proc, vi.fn());
+    expect(proc.listenerCount("exit")).toBe(1);
+    expect(proc.listenerCount("SIGINT")).toBe(1);
   });
 });

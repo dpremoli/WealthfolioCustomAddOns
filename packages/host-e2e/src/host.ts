@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -27,6 +27,66 @@ const docker: Docker = (args) =>
         : resolve(stdout)
     );
   });
+
+/**
+ * The containers this process started and has not removed yet. Each is recorded under the name this
+ * process gave it before `docker run` is called (Ctrl-C reaches the docker client too, so a container can
+ * exist that `docker run` never reported), and under its id the moment `docker run` answers. Cleanup
+ * touches these and nothing else: never a container found by label, which could be another run's.
+ */
+const started = new Set<string>();
+
+function removeSync(id: string): void {
+  try {
+    execFileSync("docker", ["rm", "-f", id], { stdio: "ignore" });
+  } catch {
+    // Already gone, or Docker is: nothing more to do on the way out.
+  }
+}
+
+/** Removes every container this process started and has not stopped, each once. Synchronous, for `exit`. */
+export function removeStartedContainers(rm: (id: string) => void = removeSync): void {
+  for (const id of [...started]) {
+    started.delete(id);
+    rm(id);
+  }
+}
+
+type Signals = "SIGINT" | "SIGTERM" | "SIGHUP";
+interface ProcessLike {
+  pid: number;
+  on(event: string, listener: () => void): unknown;
+  off(event: string, listener: () => void): unknown;
+  listenerCount(event: string): number;
+  kill(pid: number, signal: Signals): unknown;
+}
+const hooked = new WeakSet<object>();
+
+/**
+ * Removes the containers on `exit`, and on SIGINT, SIGTERM and SIGHUP (Ctrl-C, a stopped CI job, a closed
+ * terminal), when `afterAll` may never run. Once per process. A signal nobody else listens for is passed on
+ * after the cleanup, because a listener would otherwise stop Ctrl-C from ending the process; where another
+ * handler exists (Playwright's worker has one) it is left to decide.
+ */
+export function installCleanupHooks(
+  proc: ProcessLike = process as unknown as ProcessLike,
+  rm: (id: string) => void = removeSync
+): void {
+  if (hooked.has(proc)) return;
+  hooked.add(proc);
+  const clean = () => removeStartedContainers(rm);
+  proc.on("exit", clean);
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    const onSignal = () => {
+      clean();
+      if (proc.listenerCount(signal) === 1) {
+        proc.off(signal, onSignal);
+        proc.kill(proc.pid, signal);
+      }
+    };
+    proc.on(signal, onSignal);
+  }
+}
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const NOT_THROWAWAY = "not a throwaway Wealthfolio: stopped before writing";
@@ -79,37 +139,57 @@ export async function startHost(
   deps: { docker?: Docker; fetch?: typeof fetch } = {}
 ): Promise<Host> {
   const run = deps.docker ?? docker;
+  // Not under a stubbed Docker: the hooks act on the real one.
+  if (!deps.docker) installCleanupHooks();
   const doFetch = deps.fetch ?? fetch;
   const image = imageRef(process.env.WF_E2E_TAG);
 
   // Outbound calls (price lookups, update checks) go to a port nothing listens on.
   const deadProxy = "http://127.0.0.1:9";
-  const id = (
-    await run([
-      "run",
-      "-d",
-      "--rm",
-      "--pull=never",
-      "--label",
-      "wf-addons-e2e",
-      "-p",
-      "127.0.0.1::8088",
-      "--tmpfs",
-      "/data:uid=1000,gid=1000",
-      "-e",
-      "WF_AUTH_REQUIRED=false",
-      "-e",
-      `WF_SECRET_KEY=${randomBytes(32).toString("base64")}`,
-      "-e",
-      `HTTP_PROXY=${deadProxy}`,
-      "-e",
-      `HTTPS_PROXY=${deadProxy}`,
-      image,
-    ])
-  ).trim();
+  const name = `wf-e2e-${process.pid}-${randomBytes(4).toString("hex")}`;
+  started.add(name);
+  let id: string;
+  try {
+    id = (
+      await run([
+        "run",
+        "-d",
+        "--rm",
+        "--pull=never",
+        "--name",
+        name,
+        "--label",
+        "wf-addons-e2e",
+        "-p",
+        "127.0.0.1::8088",
+        "--tmpfs",
+        "/data:uid=1000,gid=1000",
+        "-e",
+        "WF_AUTH_REQUIRED=false",
+        "-e",
+        `WF_SECRET_KEY=${randomBytes(32).toString("base64")}`,
+        "-e",
+        `HTTP_PROXY=${deadProxy}`,
+        "-e",
+        `HTTPS_PROXY=${deadProxy}`,
+        image,
+      ])
+    ).trim();
+  } catch (error) {
+    // The docker client failed, but the daemon may have made the container: remove it by its name.
+    await run(["rm", "-f", name]).catch(() => undefined);
+    started.delete(name);
+    throw error;
+  }
+  // From here the id is known; the name was only for the time before.
+  started.delete(name);
+  started.add(id);
 
   const stop = async () => {
+    // Already removed, here or by the exit cleanup: nothing to do, and `rm` would fail.
+    if (!started.has(id)) return;
     await run(["rm", "-f", id]);
+    started.delete(id);
   };
 
   try {

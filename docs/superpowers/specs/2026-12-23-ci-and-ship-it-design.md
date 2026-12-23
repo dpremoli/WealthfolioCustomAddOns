@@ -39,8 +39,10 @@ last account. `createAllMissing` loops over `createAccountForCurrency`, which sp
 `mapping`. With GBP and EUR, both accounts were created, GBP was left unmapped, and 4 of the 5 rows
 were not imported.
 
-**Bug 2, Trading 212, confirmed, on `main`.** Two overlapping `runSyncAll` calls store almost everything
-twice: 209 rows instead of 109 on the end-to-end test's data, plus a second card account. It happens
+**Bug 2, Trading 212, confirmed, on `main`.** Two overlapping `runSyncAll` calls store the card spending
+and its funding transfers twice: 209 rows instead of 109 on the end-to-end test's data, plus a second card
+account (100 rows too many: the second card account holds the 25 spends again with 50 funding transfers in, and
+Invest holds each of its 25 transfers out twice). Trades, deposits, dividends and interest are stored once. It happens
 with two add-on instances (two browser tabs) and equally within one instance (manual plus background
 sync). PR #35 stops only background-with-background overlaps, as its description says.
 
@@ -51,7 +53,7 @@ other. The same run with PR #36's code keeps the deposit and links it again.
 **A host change to know about.** 3.14.0 replaces the text of a thrown host error with "The operation
 could not be completed." (3.11.0 passed the reason on). Reasons on rows returned by `import` and
 `checkImport` are still there. The fake host throws detailed text, so tests can pass on messages a
-user of 3.14 never sees. The user runs 3.14.0. 3.11.0 also allowed changing a linked leg's type; 3.14.0 refuses it.
+user of 3.14 never sees. The pinned version is 3.14.0. 3.11.0 also allowed changing a linked leg's type; 3.14.0 refuses it.
 
 ## Checks
 
@@ -67,12 +69,25 @@ protects, a `run(api)` that makes its own accounts, and a literal `expected`.
 `expected` describes the pinned real host. If the host changes, the real side fails and `expected` is
 corrected; then the fake side fails until the fake host is corrected. Neither can drift quietly.
 
-Results are normalised before comparison: numbers through `Number`, dates to "days ago", ids to labels,
-refusals to "refused". Host wording is not compared, because it differs between versions. A `TypeError` is
-a crash, never a refusal.
+The real side is one Playwright test with one `expect.soft` per scenario, labelled with its id and rule, so
+one run on one host reports every difference. A test per scenario made each failure restart the worker, start
+a new host and run everything again. The wait for the outcomes is the scenario limit times the number of
+scenarios plus 20 s, so even if every scenario hangs it lasts longer than they take; the whole test stays well
+inside the workflow's 10 minutes.
 
-Each scenario runs in its own try/catch with a time limit, so one that throws or hangs is that scenario's
-result and the rest still run. On the real side all scenarios share one database and run in order: each
+Results are normalised before comparison: numbers through `Number`, dates to "days ago", ids to labels,
+refusals to "refused". Host wording is not compared, because it differs between versions.
+
+`refused()` cannot tell a refusal from our own mistake on the real host. It rethrows a `TypeError`, which
+protects the fake side only: the real host's bridge passes none on, so a misspelt function ("Unknown addon
+host API method") or missing arguments reach the add-on as a plain `Error`, and look like a refusal.
+Therefore every scenario that expects a refusal also makes a call through the same function that must
+succeed, with no `refused()` around it (the "control"): a new type for a deposit through `saveMany`, a small
+value through `storage.set`, a declared call next to an undeclared one, a `TRANSFER_OUT`/`TRANSFER_IN` pair
+next to a `WITHDRAWAL`/`DEPOSIT` pair. If the control throws, the scenario crashes instead of passing.
+
+Each scenario runs in its own try/catch with a time limit (5 s), so one that throws or hangs is that
+scenario's result and the rest still run. An empty scenario list fails on both sides: it would compare nothing. On the real side all scenarios share one database and run in order: each
 makes its own accounts and reads only those. On the fake side each gets a new fake host. Dates are worked
 out from today, never written out, and the fake side runs under two time zones.
 
@@ -134,7 +149,7 @@ with #37 merged it should pass with nothing listed.
 
 ### D. Rules check (`tooling/check-rules.mjs`)
 
-Static, about 20 seconds on the NAS, less in CI. Every failure names the document and rule.
+Static, about 20 seconds on a slow machine, less in CI. Every failure names the document and rule.
 
 | Check | Rule |
 | --- | --- |
@@ -170,7 +185,7 @@ expects no duplicate rows; a third runs a manual and a background sync in one Tr
 Those that fail today are wrapped in `knownBug(id, reason, body)`, a small kit test helper. The body first
 runs the same syncs one after the other and asserts the result is right, so a broken test setup can't pass
 for the bug. It then returns the overlapping result, and the helper judges it like a known gap: the
-recorded wrong result passes, the right one fails with good news, and anything else fails. The session that
+recorded wrong result passes, the right one fails with good news, and anything else fails. Whoever
 adds the lock has its test ready.
 
 ## Which bug is caught by what
@@ -238,7 +253,9 @@ The tests cannot be pointed at a server:
 4. Before the first write, `assertThrowaway()` requires no accounts, archived included, and no installed
    add-ons. Otherwise it stops without writing. Any answer other than a 2xx with readable JSON also means
    "not throwaway: stop".
-5. Only the container id it started is removed.
+5. Only containers this process started are removed, each recorded under a name it chose before `docker run`
+   (an interrupt reaches the docker client too) and under the id once `docker run` answers. They are removed
+   on stop, on exit and on SIGINT, SIGTERM and SIGHUP. No container is found by label for removal.
 
 The parameter for archived accounts is `includeArchived`. The host silently ignores `include_archived`, so a
 misspelling would make the guard blind to a database whose accounts are all archived. A test on the real host
@@ -292,7 +309,7 @@ otherwise in this task.
 - **Enforcing unused permissions.** Not a rule in this repo. Trading 212 does declare
   `snapshots.getAll` and `snapshots.delete` without calling them; worth a look.
 - **Pull requests against `latest`.** A host release would turn unrelated PRs red. The weekly run does it.
-- **Weekly runs on 3.11.0.** The user runs 3.14.0. It can be run by hand; two contract scenarios are known
+- **Weekly runs on 3.11.0.** The pinned version is 3.14.0. It can be run by hand; two contract scenarios are known
   to differ there (changing a linked leg's type, updating an unknown id).
 - **Checking versions quoted in the README.** Parsing prose is brittle, and a stale number there breaks nothing.
 

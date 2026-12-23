@@ -65,8 +65,9 @@ Check before pushing: `pnpm check` (type-check, tests, tooling tests, bundle). C
 workflow, `host.yml`, runs `pnpm test:host` on pull requests, weekly on the newest image, and by hand on
 any version: the add-ons' host calls on a real, throwaway Wealthfolio in Docker (`packages/host-e2e`; it
 refuses to touch one that has data). The image is pinned in
-`packages/host-e2e/src/host-image.ts`: to move to a newer Wealthfolio, change the digest there, correct
-the contract scenarios' `expected` values the run shows, then the fake host to match. A release waits
+`packages/host-e2e/src/host-image.ts`: to move to a newer Wealthfolio, change both the version and the
+digest there (`PINNED`), correct the contract scenarios' `expected` values the run shows, then the fake host
+to match. A release waits
 for `ci.yml`, not for `host.yml`. To take a change from idea to a green PR, follow `.claude/skills/ship-it`.
 
 A test that says **Good news** means a listed gap or known bug is fixed: delete the entry it names (or

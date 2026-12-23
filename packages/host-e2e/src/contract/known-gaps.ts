@@ -23,7 +23,13 @@ export const fakeHostGaps: Record<string, Gap> = {
   "linked-type-change": {
     reason:
       "the fake accepts a new type for a linked leg; the real host refuses and stores nothing",
-    fake: { value: { refused: false, types: ["WITHDRAWAL"] } },
+    fake: {
+      value: {
+        control: { errors: 0, types: ["WITHDRAWAL"] },
+        refused: false,
+        types: ["WITHDRAWAL"],
+      },
+    },
   },
   "unlink-then-delete": {
     reason: "the fake has no unlinkTransfer",
@@ -54,7 +60,7 @@ export const fakeHostGaps: Record<string, Gap> = {
   "undeclared-call": {
     reason:
       "the fake has no manifest, so it answers a call the real host's permission guard refuses",
-    fake: { value: { getHoldings: "answered" } },
+    fake: { value: { getAll: "answered", getHoldings: "answered" } },
   },
   "rules-saved-once": {
     reason: "the fake has no spending API",

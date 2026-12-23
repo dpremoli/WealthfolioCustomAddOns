@@ -1,0 +1,31 @@
+{
+  "name": "@wf-addons/host-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Runs the add-ons against a real, throwaway Wealthfolio (Docker) and a real browser",
+  "type": "module",
+  "scripts": {
+    "type-check": "tsc --noEmit",
+    "test": "TZ=America/Los_Angeles vitest run && TZ=Pacific/Auckland vitest run",
+    "test:host": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.49.1",
+    "@tailwindcss/vite": "catalog:",
+    "@tanstack/react-query": "catalog:",
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "@vitejs/plugin-react": "catalog:",
+    "@wealthfolio/addon-sdk": "catalog:",
+    "@wealthfolio/ui": "catalog:",
+    "@wf-addons/kit": "workspace:*",
+    "jsdom": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "tailwindcss": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vitest": "catalog:"
+  }
+}

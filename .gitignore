@@ -20,3 +20,7 @@ venv/
 .DS_Store
 .idea/
 .vscode/
+
+# Playwright
+test-results/
+playwright-report/

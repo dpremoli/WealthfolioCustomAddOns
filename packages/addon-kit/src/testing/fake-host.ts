@@ -29,8 +29,12 @@
  *   `saveMany` deletes activities (`deleteIds`) and patches them (`updates`, type and comment included).
  * - `linkTransfer` links two stored activities as a transfer pair; `getTransferPair` answers it for
  *   either leg (null when unlinked), and `unlinkTransfer` undoes it. **Deleting one leg of a linked
- *   pair (`saveMany` `deleteIds`) deletes the other leg too**, and changing a linked leg's type is
- *   refused, storing nothing of the call: unlink first (`activities/repository.rs`).
+ *   pair (`saveMany` `deleteIds`) deletes the other leg too** (both come back in `deleted`), and
+ *   changing a linked leg's type is refused: unlink first (`activities/repository.rs`). `linkTransfer`
+ *   needs one TRANSFER_OUT and one TRANSFER_IN.
+ * - **`saveMany` stores all of a call or none** (Wealthfolio 3.14): an unknown update or delete id, or a
+ *   linked OUT changed to WITHDRAWAL / IN to DEPOSIT, is an entry in `errors` (nothing stored); any
+ *   other type change of a linked leg throws "The operation could not be completed."
  */
 import type { AddonContext, ActivityImport } from "@wealthfolio/addon-sdk";
 import { minorUnit } from "../money";
@@ -159,11 +163,17 @@ export class FakeWealthfolio {
             const [o, i] = link.map((x) => this.rows().find((r) => r.id === x));
             return o && i ? { transferOut: o, transferIn: i } : null;
           },
-          linkTransfer: async (outId: string, inId: string) => {
-            const [o, i] = [outId, inId].map((x) => this.rows().find((r) => r.id === x));
-            if (!o || !i) throw new Error("Activity not found");
-            if (this.links.some((l) => l.includes(outId) || l.includes(inId))) throw new Error("Already linked");
-            this.links.push([outId, inId]);
+          linkTransfer: async (aId: string, bId: string) => {
+            const [a, b] = [aId, bId].map((x) => this.rows().find((r) => r.id === x));
+            if (!a || !b) throw new Error("Activity not found");
+            // One TRANSFER_OUT and one TRANSFER_IN, given in either order; stored as [out, in].
+            const o = a.activityType === "TRANSFER_OUT" ? a : b;
+            const i = o === a ? b : a;
+            if (o.activityType !== "TRANSFER_OUT" || i.activityType !== "TRANSFER_IN") {
+              throw new Error("A transfer pair needs one TRANSFER_OUT and one TRANSFER_IN");
+            }
+            if (this.links.some((l) => l.includes(o.id) || l.includes(i.id))) throw new Error("Already linked");
+            this.links.push([o.id, i.id]);
             return [o, i];
           },
           unlinkTransfer: async (aId: string, bId: string) => {
@@ -172,40 +182,7 @@ export class FakeWealthfolio {
             const pair = this.links.splice(at, 1)[0]!;
             return pair.map((x) => this.rows().find((r) => r.id === x));
           },
-          saveMany: async (req: { deleteIds?: string[]; updates?: Record<string, unknown>[] }) => {
-            const gone = new Set(req.deleteIds ?? []);
-            // Deleting one leg of a linked pair takes the other with it.
-            for (const l of this.links) if (l.some((x) => gone.has(x))) l.forEach((x) => gone.add(x));
-            // The call is one transaction: a linked leg whose type changes fails all of it.
-            for (const u of req.updates ?? []) {
-              const row = this.rows().find((r) => r.id === u.id);
-              const linked = this.links.some((l) => l.includes(String(u.id)));
-              if (row && linked && !gone.has(row.id) && typeof u.activityType === "string" && u.activityType !== row.activityType) {
-                throw new Error("Unlink the transfer pair before changing its activity type");
-              }
-            }
-            for (const [id, list] of this.stored) this.stored.set(id, list.filter((r) => !gone.has(r.id)));
-            // A link cannot outlive either of its rows.
-            for (let i = this.links.length - 1; i >= 0; i--) if (this.links[i]!.some((x) => gone.has(x))) this.links.splice(i, 1);
-            // An update patches the fields it carries (the host's patch semantics); a missing id fails.
-            const errors: { id?: string; action: string; message: string }[] = [];
-            for (const u of req.updates ?? []) {
-              const row = this.rows().find((r) => r.id === u.id);
-              if (!row) {
-                errors.push({ id: String(u.id), action: "update", message: "Activity not found" });
-                continue;
-              }
-              if (u.fxRate !== undefined) row.fxRate = num(u.fxRate);
-              if (u.amount !== undefined) row.amount = num(u.amount);
-              if (u.unitPrice !== undefined) row.unitPrice = num(u.unitPrice);
-              if (u.fee !== undefined) row.fee = num(u.fee);
-              if (u.quantity !== undefined) row.quantity = num(u.quantity);
-              if (typeof u.currency === "string") row.currency = u.currency;
-              if (typeof u.activityType === "string") row.activityType = u.activityType;
-              if (u.comment !== undefined) row.comment = (u.comment as string | null) ?? null;
-            }
-            return { deleted: [...gone], errors };
-          },
+          saveMany: async (req: { deleteIds?: string[]; updates?: Record<string, unknown>[] }) => this.saveMany(req),
         },
         snapshots: { getAll: async () => [], save: async () => {}, delete: async () => {} },
         portfolio: { getHoldings: async (accountId: string) => this.holdings(accountId) },
@@ -213,6 +190,58 @@ export class FakeWealthfolio {
         logger: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
       },
     } as unknown as AddonContext;
+  }
+
+  /**
+   * `saveMany` as Wealthfolio 3.14 does it: everything is checked first, then all of the call is
+   * stored or none of it. A refusal is an entry in `errors` (an unknown id, a linked OUT changed to
+   * WITHDRAWAL or IN to DEPOSIT) or a throw that names no row (any other type change of a linked leg).
+   */
+  private saveMany(req: { deleteIds?: string[]; updates?: Record<string, unknown>[] }) {
+    const errors: { id?: string; action: string; message: string }[] = [];
+    const all = this.rows();
+    const gone = new Set<string>();
+    for (const id of req.deleteIds ?? []) {
+      if (all.some((r) => r.id === id)) gone.add(id);
+      else errors.push({ id, action: "delete", message: "Activity not found" });
+    }
+    // Deleting one leg of a linked pair takes the other with it.
+    for (const l of this.links) if (l.some((x) => gone.has(x))) l.forEach((x) => gone.add(x));
+    const patches: [StoredActivity, Record<string, unknown>][] = [];
+    for (const u of req.updates ?? []) {
+      const row = all.find((r) => r.id === u.id);
+      if (!row) {
+        errors.push({ id: String(u.id), action: "update", message: "Activity not found" });
+        continue;
+      }
+      patches.push([row, u]);
+      const type = u.activityType;
+      if (gone.has(row.id) || typeof type !== "string" || type === row.activityType) continue;
+      if (!this.links.some((l) => l.includes(row.id))) continue;
+      if ((row.activityType === "TRANSFER_OUT" && type === "WITHDRAWAL") || (row.activityType === "TRANSFER_IN" && type === "DEPOSIT")) {
+        errors.push({ id: row.id, action: "update", message: "Activity error: Invalid data: Unlink the transfer pair before changing its activity type" });
+      } else {
+        throw new Error("The operation could not be completed.");
+      }
+    }
+    if (errors.length > 0) return { created: [], updated: [], deleted: [], createdMappings: [], errors };
+    // An update patches the fields it carries (the host's patch semantics).
+    for (const [row, u] of patches) {
+      if (u.fxRate !== undefined) row.fxRate = num(u.fxRate);
+      if (u.amount !== undefined) row.amount = num(u.amount);
+      if (u.unitPrice !== undefined) row.unitPrice = num(u.unitPrice);
+      if (u.fee !== undefined) row.fee = num(u.fee);
+      if (u.quantity !== undefined) row.quantity = num(u.quantity);
+      if (typeof u.currency === "string") row.currency = u.currency;
+      if (typeof u.activityType === "string") row.activityType = u.activityType;
+      if (u.comment !== undefined) row.comment = (u.comment as string | null) ?? null;
+    }
+    const deleted = all.filter((r) => gone.has(r.id)).map((r) => ({ ...r }));
+    for (const [id, list] of this.stored) this.stored.set(id, list.filter((r) => !gone.has(r.id)));
+    // A link cannot outlive either of its rows.
+    for (let i = this.links.length - 1; i >= 0; i--) if (this.links[i]!.some((x) => gone.has(x))) this.links.splice(i, 1);
+    const updated = patches.filter(([row]) => !gone.has(row.id)).map(([row]) => ({ ...row }));
+    return { created: [], updated, deleted, createdMappings: [], errors };
   }
 
   /** Every row stored in `accountId`, or in all accounts. */

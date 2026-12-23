@@ -288,6 +288,8 @@ export function adoptUntrackedRows<E extends ExistingActivityLike>(
  *   imported before the ledger existed. `legacy` can supply the same row as an older version
  *   of the add-on would have written it, so a changed comment format still matches (and the
  *   old row is reported as `stale`).
+ * - An id the ledger holds with an old hash and no row, whose source row has changed, takes an unclaimed
+ *   row equal to what the source says now and records the new hash (a rewrite stored but not recorded).
  */
 export function reconcileWithLedger<E extends ExistingActivityLike>(
   desired: ActivityImport[],
@@ -321,12 +323,17 @@ export function reconcileWithLedger<E extends ExistingActivityLike>(
   const toImport: ActivityImport[] = [];
   const present: ActivityImport[] = [];
   const stale: { row: E; activity: ActivityImport }[] = [];
+  const timesInDesired = new Map<string, number>();
+  for (const a of desired) if (a.id) timesInDesired.set(a.id, (timesInDesired.get(a.id) ?? 0) + 1);
+  // Ids the ledger records with an old hash and no row: see the second pass below.
+  const unrecorded: ActivityImport[] = [];
   for (const a of desired) {
     const v = ledgerValue(accountId, a);
     if (a.id && here(a.id)) {
       present.push(a);
       const row = claimed.get(a.id);
       if (row && next[a.id] !== v) stale.push({ row, activity: a });
+      else if (!row && next[a.id] !== v && timesInDesired.get(a.id) === 1) unrecorded.push(a);
       claimed.delete(a.id);
       continue;
     }
@@ -347,6 +354,15 @@ export function reconcileWithLedger<E extends ExistingActivityLike>(
     }
     toImport.push({ ...a, forceImport: true });
     if (a.id) next[a.id] = v;
+  }
+  // A rewrite the host stored but nobody recorded (the tab closed, or the call stored its rows and then
+  // threw) leaves the ledger with the old hash and the account with the new row, which no later change
+  // matches either. Now that every other row has found its match, a row left in the pool that equals what
+  // the source says now is that rewrite: record it. Only for an id that appears once (a second
+  // appearance's rewrite may still be pending), and only when the hash differs (otherwise a row the user
+  // deleted on purpose would claim any identical row).
+  for (const a of unrecorded) {
+    if (take(ledgerValue(accountId, a))) next[a.id!] = ledgerValue(accountId, a);
   }
   return { toImport, present, stale, ledger: next };
 }

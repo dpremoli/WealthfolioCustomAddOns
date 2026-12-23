@@ -203,6 +203,55 @@ describe("reconcileWithLedger", () => {
     const a = withId("tx_1", cash(3, "Coffee"));
     expect(reconcileWithLedger([a, a], [], {}, "acc").toImport).toHaveLength(1);
   });
+
+  describe("a rewrite that the host stored but the ledger does not record", () => {
+    const before = withId("tx_1", cash(3, "Dennis | Personal Care"));
+    const after = withId("tx_1", cash(3, "Volleyball Club | Personal Care"));
+    const oldLedger = () => reconcileWithLedger([before], [], {}, "acc").ledger;
+
+    it("records the new hash for the row the account holds, imports nothing, and sees the next change as stale", () => {
+      const row = { ...stored(after), id: "act-1" };
+      const r = reconcileWithLedger([after], [row], oldLedger(), "acc");
+      expect(r.toImport).toHaveLength(0);
+      expect(r.stale).toEqual([]);
+      expect(r.present).toEqual([after]);
+      expect(r.ledger.tx_1).toBe(ledgerEntry("acc", after));
+
+      const later = withId("tx_1", cash(3, "Volleyball Club | Fun"));
+      const next = reconcileWithLedger([later], [row], r.ledger, "acc");
+      expect(next.toImport).toHaveLength(0);
+      expect(next.stale).toEqual([{ row, activity: later }]);
+    });
+
+    it("leaves the ledger alone when the same id comes twice, as its rewrite may still be pending", () => {
+      const row = { ...stored(after), id: "act-1" };
+      const ledger = oldLedger();
+      const r = reconcileWithLedger([after, after], [row], ledger, "acc");
+      expect(r.toImport).toHaveLength(0);
+      expect(r.ledger).toEqual(ledger);
+    });
+
+    it("claims nothing for a row the user deleted when its transaction is unchanged", () => {
+      const coffee = withId("tx_1", cash(3, "Coffee"));
+      const other = withId("tx_2", cash(3, "Coffee"));
+      const ledger = reconcileWithLedger([coffee, other], [], {}, "acc").ledger;
+      // One of the two identical rows is gone; the other stays with whichever id the ledger names first.
+      const r = reconcileWithLedger([coffee, other], [{ ...stored(coffee), id: "act-1" }], ledger, "acc");
+      expect(r.toImport).toHaveLength(0);
+      expect(r.stale).toEqual([]);
+      expect(r.ledger).toEqual(ledger);
+    });
+
+    it("does not take the row another transaction matches, so nothing is imported twice", () => {
+      // tx_1's row was deleted by hand and its transaction changed to the content of tx_2's row.
+      const taken = withId("tx_2", cash(3, "Volleyball Club | Personal Care"));
+      const row = { ...stored(taken), id: "act-2" };
+      const r = reconcileWithLedger([after, taken], [row], oldLedger(), "acc");
+      expect(r.toImport).toHaveLength(0);
+      expect(r.ledger.tx_2).toBe(ledgerEntry("acc", taken));
+      expect(r.ledger.tx_1).toBe(oldLedger().tx_1);
+    });
+  });
 });
 
 describe("locateLedgerRows", () => {

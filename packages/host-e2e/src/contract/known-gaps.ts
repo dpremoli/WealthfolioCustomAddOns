@@ -15,20 +15,6 @@ export interface Gap {
  * (delete the entry), and any other answer or crash fails it as a new problem.
  */
 export const fakeHostGaps: Record<string, Gap> = {
-  "link-needs-transfer-types": {
-    reason:
-      "the fake links a WITHDRAWAL with a DEPOSIT; the real host wants TRANSFER_OUT and TRANSFER_IN",
-    fake: { value: { withdrawalDeposit: "linked", transferOutIn: "linked" } },
-  },
-  "save-many-is-atomic": {
-    reason:
-      "the fake stores the good update of a call whose other update fails; the real host stores neither",
-    fake: { value: { errors: 1, amountAfter: [9] } },
-  },
-  "delete-unknown-id": {
-    reason: "the fake reports an unknown id as deleted; the real host has an entry in `errors`",
-    fake: { value: { errors: [], deleted: 1 } },
-  },
   "numbers-are-strings": {
     reason: "the fake's getAll answers numbers and a Date; the real host answers strings",
     fake: { value: { amount: "number", date: "object", daysAgo: 3 } },

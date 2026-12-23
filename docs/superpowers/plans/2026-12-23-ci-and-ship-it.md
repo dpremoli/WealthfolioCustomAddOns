@@ -12,8 +12,9 @@ defines the "ship it" process.
 
 ## Constraints
 
-- **Do not edit** (owned by other sessions until their PRs merge): `packages/addon-kit/src/testing/fake-host.ts`
-  and its test, `tooling/check-classes.mjs`, `tooling/check-host-classes.mjs`, `tooling/host-classes.txt`,
+- **Do not edit** (owned by other sessions until their PRs merged; #35 to #37 have, so PR 2 may touch what it
+  must): `packages/addon-kit/src/testing/fake-host.ts`
+  and its test, `tooling/check-host-classes.mjs`, `tooling/host-classes.txt`,
   `tooling/tooling.test.mjs`, `DESIGN.md`, `PRODUCT.md`, add-on pages and components,
   `addons/trading212/src/lib/auto-sync*` and `addons/trading212/src/hooks/use-sync.ts`.
   If a check finds a bug there, list it and report it; don't fix it.
@@ -26,7 +27,7 @@ defines the "ship it" process.
 
 ## Two pull requests
 
-Merge order for the user: **#35, #36, #37, PR 1, PR 2.**
+Merge order for the user: **#35, #36, #37, PR 1, PR 2.** #35 to #37 have merged.
 
 | PR | Group | Tasks | Notes |
 | --- | --- | --- | --- |
@@ -39,14 +40,19 @@ Merge order for the user: **#35, #36, #37, PR 1, PR 2.**
 | 2 | last | 11 sync code on the real host, if still worthwhile | |
 
 **Rebase before PR 1 merges:**
-- [ ] Delete every list entry whose test now says it is fixed (expected from #36: `delete-linked-leg`,
-  `linked-type-change`, `unlink-then-delete`).
-- [ ] Add the `corrected-payslip` scenario (Task 2).
-- [ ] Record changed wrong answers again, and explain each in the PR text.
-- [ ] #36 and #37 both edit Trading 212's `manifest.json` and conflict there. Keep #36's `unlinkTransfer`
-  permission in the merge, and #37's changes besides.
-- [ ] Add `&& pnpm check:rules` to the end of the `check` script, which #37 has edited.
-- [ ] Mention `check:rules` beside `check:classes` in CLAUDE.md. `pnpm check` and both CI jobs pass.
+- [x] Delete every list entry whose test now says it is fixed (as expected from #36: `delete-linked-leg`,
+  `linked-type-change`, `unlink-then-delete`; seven entries remain).
+- [x] Add the `corrected-payslip` scenario (Task 2). It fails on the real host with Payslips' `payroll.ts`
+  from before #36, and passes with the merged code.
+- [x] Record changed wrong answers again, and explain each in the PR text: none changed.
+- [x] #36 and #37 both edit Trading 212's `manifest.json` and could conflict there. Keep #36's
+  `unlinkTransfer` permission, and #37's changes besides (the rebase had no conflict; the permission is there).
+- [x] Add `&& pnpm check:rules` to the end of the `check` script, which #37 has edited. It goes after
+  `pnpm build`, which writes the `dist/addon.js` it reads (`pnpm bundle` is only that and the zips). The
+  host-class check is also covered in CI: `pnpm test:tooling` runs the same `missingClasses` test as
+  `pnpm check:classes`.
+- [x] Mention `check:rules` beside `check:classes` in CLAUDE.md.
+- [ ] `pnpm check` and both CI jobs pass.
 
 ## Review focus
 
@@ -162,7 +168,13 @@ export const fakeHostGaps: Record<string, { reason: string; fake: Outcome }>;
   `where: "packages/host-e2e/src/contract/known-gaps.ts"`. A missing API is a gap only if that very `threw`
   text is recorded (`rules-saved-once`).
 - On the fake side each scenario gets a new `FakeWealthfolio`. On the real side they share one database and
-  run in order, so a scenario may read only accounts it made. `rules-saved-once` alone touches global data.
+  run in order, so a scenario may read only accounts it made. `rules-saved-once` (the spending rules) and `corrected-payslip` (the "Payroll" account and Payslips' link
+  storage) touch global data; no other scenario reads either.
+- `corrected-payslip` imports Payslips' `payroll.ts` by path, and with it the kit's index, which Playwright
+  loads in Node as well as the bundle in the browser. Node's type stripping rejects a TypeScript parameter
+  property (`constructor(readonly x)`), so the kit's `HttpError` and `HostNotApprovedError` hold their fields
+  the long way. A parameter property anywhere in that import graph makes `real.spec.ts` fail at load, naming
+  "TypeScript parameter property is not supported in strip-only mode".
 
 Every result below was seen on the real 3.14.0 in the spike:
 
@@ -187,7 +199,7 @@ Every result below was seen on the real 3.14.0 in the spike:
 | `undeclared-call` | refused |
 | `numbers-are-strings` | `typeof amount` and `typeof date` from `getAll` are `string` |
 | `rules-saved-once` | the kit's `syncSpendingRules` twice: the second run saves 0 |
-| `corrected-payslip` | Payslips' `recordPayroll`, then again with a corrected payslip: the salary deposit is still there, linked. An add-on bug that #36 fixes, so write this scenario at the rebase, not before |
+| `corrected-payslip` | Payslips' `recordPayroll`, then again with a corrected payslip (50 moved from tax to NI, same net pay): the salary deposit is still there, linked to the new net-pay transfer. Written after #36 merged, since it fails on the code before it |
 
 `corrected-payslip` needs payslip data written out as an object. The add-on's `test-utils.ts` imports
 `node:zlib`, which can't be bundled for a browser.
@@ -247,7 +259,7 @@ prints them, exits 1 on any problem, and sets `requireBundles` when `CI=true`.
   `trading212: spending.deleteRule`.
 - Classes: only `dark:` and numbered palette classes that #37's `RULES` don't match (`bg-blue-100`,
   `from-green-500/5`). Don't repeat its rules. Emoji: `\p{Extended_Pictographic}`. Both read `.tsx` files in
-  `addons/` and `packages/addon-kit`; `main` and #37 have no hit for either.
+  `addons/` and `packages/addon-kit`; `main` (with #37) has no hit for either.
 - [ ] Tests on small made-up projects in a temporary folder: an undeclared call made directly, through a
   destructured `activities`, and through a kit function, is found; an unused kit function is not;
   `auth: { secretKey }` without `secrets.use` declared is found; a route id that differs is found; a Payslips
@@ -295,8 +307,8 @@ rows of a single sync (109 for Trading 212) and no duplicates.
 `.github/workflows/host.yml`.
 
 - Root scripts: `"check:rules": "node tooling/check-rules.mjs"` directly after `"test:host"`, and
-  `tooling/check-rules.test.mjs` added to the end of `test:tooling`. With Task 1's line, this merges with #37
-  without a conflict (tested).
+  `tooling/check-rules.test.mjs` added to the end of `test:tooling`. With Task 1's line, this merged with #37
+  without a conflict. At the rebase `check` also gained `&& pnpm check:rules` at its end.
 - `ci.yml`: triggers `pull_request` and `workflow_call`, no inputs. Drop `push: main`, since `release.yml`
   calls it. It keeps one job, `check`, which gains one step, `pnpm check:rules`, **after** `pnpm bundle`.
 - `host.yml`: triggers `pull_request`, a weekly schedule and `workflow_dispatch` with a version (default
@@ -355,8 +367,8 @@ agree it with that session or the user first.
 | 5 Review | ship-code-reviewer, and ship-design-reviewer if a page, component or its text changed; in parallel | the diff, the plan | findings | — |
 | 6 Fix | ship-coder | blockers and majors | fixes; the same reviewer checks them | two rounds aren't enough: ask the user |
 
-**7. Check locally (you).** `pnpm check` (over 5 minutes on a slow machine: run it in the background), then
-`pnpm bundle && pnpm check:rules`. Also `pnpm test:host` if pages or host calls changed and Docker is
+**7. Check locally (you).** `pnpm check` (it ends with `pnpm check:rules`; over 5 minutes on a slow machine: run it in the background).
+Also `pnpm test:host` if pages or host calls changed and Docker is
 available; if not, say CI will run it. On a failure, go back to 6.
 
 **8. Push and watch (you).** Merge `origin/main` in if it moved. Push, open the PR, run
@@ -402,7 +414,7 @@ session saves it. Bodies of at most 15 lines:
 **Files:** `CLAUDE.md` (last paragraph, one new sandbox rule, one new paragraph), `README.md` ("Develop" and
 "Release"). #37 edits CLAUDE.md's UI paragraph: leave that one alone.
 
-- [x] CLAUDE.md: `pnpm test:host`, `pnpm check:rules` (after `pnpm bundle`), the ship-it skill, how to move
+- [x] CLAUDE.md: `pnpm test:host`, `pnpm check:rules` (the end of `pnpm check`), the ship-it skill, how to move
   the host pin (`host-image.ts`), and:
   "Since 3.14 a thrown host error says only 'The operation could not be completed.' Reasons on returned
   rows are still there."
@@ -421,7 +433,7 @@ After PR 1 has merged.
 ### Task 12: The fake host's last two differences
 
 **Files:** `packages/addon-kit/src/testing/fake-host.ts`, `fake-host.test.ts`; `known-gaps.ts`. The session that
-owned the fake host leaves these to us once #36 has merged.
+owned the fake host has left these to us: #36 has merged.
 
 - [ ] `linkTransfer` refuses anything but one TRANSFER_OUT and one TRANSFER_IN. #36's new tests link a
   WITHDRAWAL with a DEPOSIT: give them transfer types.

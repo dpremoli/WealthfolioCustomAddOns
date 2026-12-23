@@ -15,8 +15,9 @@ Status: red-teamed 2026-12-23, revised. Plan: `docs/superpowers/plans/2026-12-23
 Two pull requests. **PR 1:** harness, contract suite, rules check, overlap tests, workflows, "ship it",
 docs. **PR 2:** smoke and UI checks, import flows, and the fake host's last two differences.
 
-Merge order: #35, #36, #37, PR 1, PR 2. PR 1 can be built now, but is rebased on the other three, and its
-gap lists trimmed, before it merges. PR 2 starts after #37, which rewrites the pages it tests.
+Merge order: #35, #36, #37, PR 1, PR 2. #35, #36 and #37 have merged; PR 1 is rebased on them and its gap
+lists are trimmed (the rebase list is in the plan). PR 2 starts now that #37, which rewrote the pages it
+tests, is in.
 
 ## What the spikes showed
 
@@ -34,7 +35,7 @@ All run on 2026-12-23 against throwaway containers, not taken from documentation
 | Which stylesheet does an add-on page get? | `app/dist/__generated__/addon-sandbox-runtime.css` (host source, `addon-sandbox-assets.ts`; the iframe's content policy lets it load nothing else). It has 3,930 classes, exactly the list in PR #37. The app's own `main-*.css` has the same ones and 140 more. |
 | Did it find anything new? | One new bug, and two suspected ones confirmed; see below. |
 
-**Bug 1, Revolut, new, on `main`; PR #37 fixes it.** "Create all missing accounts" with two or more currencies remembers only the
+**Bug 1, Revolut, new, on `main` at the time; PR #37 fixed it.** "Create all missing accounts" with two or more currencies remembers only the
 last account. `createAllMissing` loops over `createAccountForCurrency`, which spreads a stale
 `mapping`. With GBP and EUR, both accounts were created, GBP was left unmapped, and 4 of the 5 rows
 were not imported.
@@ -44,11 +45,12 @@ and its funding transfers twice: 209 rows instead of 109 on the end-to-end test'
 account (100 rows too many: the second card account holds the 25 spends again with 50 funding transfers in, and
 Invest holds each of its 25 transfers out twice). Trades, deposits, dividends and interest are stored once. It happens
 with two add-on instances (two browser tabs) and equally within one instance (manual plus background
-sync). PR #35 stops only background-with-background overlaps, as its description says.
+sync). PR #35 (merged) stops only background-with-background overlaps, as its description says.
 
 **Bug 3, Payslips, confirmed on the real host, on `main`.** Recording a corrected payslip again deletes
 the salary deposit from the bank account, because deleting one leg of a linked transfer deletes the
-other. The same run with PR #36's code keeps the deposit and links it again.
+other. The same run with PR #36's code (merged) keeps the deposit and links it again; the contract scenario
+`corrected-payslip` runs Payslips' own `recordPayroll` on the real host and fails with the code from before #36.
 
 **A host change to know about.** 3.14.0 replaces the text of a thrown host error with "The operation
 could not be completed." (3.11.0 passed the reason on). Reasons on rows returned by `import` and
@@ -105,7 +107,7 @@ scenario must give exactly that answer:
 - the recorded wrong answer: the test passes;
 - anything else, including a crash with any other message than a recorded one: the test fails as a new problem.
 
-Seen in the spike, for the fake host on `main`:
+Seen in the spike, for the fake host before #35 to #37 merged (the first three are fixed and their entries deleted):
 
 | Scenario | Real 3.14.0 | Fake host |
 | --- | --- | --- |
@@ -148,7 +150,7 @@ label doesn't break the list. An entry that no longer occurs fails, like a known
 Import a made-up CSV through the Revolut page, then again; do the same for Monzo. The first import
 stores every row and the second stores none. Two identical same-day rows are in the file, because
 Wealthfolio's own de-duplication would drop one. This is the check that found bug 1;
-with #37 merged it should pass with nothing listed.
+#37 is merged, so it should pass with nothing listed.
 
 ### D. Rules check (`tooling/check-rules.mjs`)
 
@@ -169,10 +171,10 @@ follows calls from `addon.tsx`, so unused kit code doesn't count. It passes on `
 exception: Trading 212 can reach `spending.deleteRule` in the kit but never passes the option that
 calls it.
 
-PR #37's `check-host-classes.mjs` already bans the green, amber, red, yellow, emerald and orange classes,
+`tooling/check-host-classes.mjs` (from #37) already bans the green, amber, red, yellow, emerald and orange classes,
 physical left/right classes and pixel text sizes, and any class the add-on stylesheet lacks. This check
 adds only what that lets through because the stylesheet has it: 81 `dark:` classes and 16 other palette classes.
-Neither `main` nor #37 uses any. `packages/host-e2e` is not checked. It must contain no `.tsx` files, because
+`main`, which has #37, uses none. `packages/host-e2e` is not checked. It must contain no `.tsx` files, because
 `check-host-classes.mjs` reads those in every package.
 
 The bundle check needs built bundles, so CI runs `pnpm check:rules` after `pnpm bundle`. With `CI=true` a
@@ -323,5 +325,5 @@ otherwise in this task.
 - GitHub disables scheduled workflows after 60 days without repository activity.
 - No branch protection: a red PR can still be merged. Requiring `check` and `host` is a repository
   setting only the owner can change.
-- After #35, #36 and #37 merge, recorded wrong answers may change. They are recorded again at the rebase, and
-  every change is explained in PR 1's text.
+- Recorded wrong answers may change when other PRs merge. At the rebase onto #35 to #37 three entries closed
+  (the fake host now answers as the real one) and no other answer changed; seven gaps remain.

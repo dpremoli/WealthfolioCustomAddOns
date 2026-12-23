@@ -2,6 +2,10 @@
 import type { ActivityImport, AddonContext } from "@wealthfolio/addon-sdk";
 // By path: the kit exports no entry that carries only this, and its index pulls in React.
 import { syncSpendingRules, type SpendingRuleSpec } from "../../../addon-kit/src/spending";
+// Payslips' own code, by path, as it is: the scenario checks what that add-on does on the real host.
+import type { Payslip } from "../../../../addons/payslips/src/lib/model";
+import { recordPayroll } from "../../../../addons/payslips/src/lib/payroll";
+import type { SalaryMatch } from "../../../../addons/payslips/src/lib/salary-match";
 import { daysBeforeToday, toNumber, utcDay } from "./normalise";
 
 type Api = AddonContext["api"];
@@ -170,6 +174,34 @@ const retype = (
   amount: toNumber(row.amount) ?? 0,
   currency: "GBP",
 });
+
+/**
+ * A made-up payslip: 3,000.00 of pay, taxed `tax`, with `ni` of National Insurance. The page's parser and
+ * test helpers are not used (they need Node's zlib, which cannot be bundled for the browser), so the
+ * object is written out. Changing `tax` and `ni` by the same amount in opposite directions changes the
+ * recorded rows and leaves the net pay, so the same bank deposit still matches.
+ */
+function payslipOf(payDate: string, tax: number, ni: number): Payslip {
+  const year = Number(payDate.slice(0, 4));
+  return {
+    payDate,
+    taxYear: Number(payDate.slice(5, 7)) < 4 ? year - 1 : year,
+    period: 1,
+    taxCode: "1257L",
+    payments: [{ description: "Salary", amount: 3000 }],
+    deductions: [
+      { description: "Tax paid", amount: tax },
+      { description: "Employee NIC", amount: ni },
+    ],
+    totalPayments: 3000,
+    totalDeductions: tax + ni,
+    netPay: 3000 - tax - ni,
+    thisPeriod: { grossPay: 3000, taxablePay: 3000, tax, eeNic: ni },
+    toDate: { grossPay: 3000, taxablePay: 3000, tax, eeNic: ni },
+    warnings: [],
+    importedAt: `${payDate}T09:00:00.000Z`,
+  };
+}
 
 // --- scenarios ----------------------------------------------------------------------------------
 
@@ -552,7 +584,7 @@ export const scenarios: Scenario[] = [
       second: { saves: 0, saved: 3, error: null },
     },
     async run(ctx) {
-      // The only scenario that touches data shared by all: a host's rules belong to the add-on, not an account.
+      // Touches data shared by all (with corrected-payslip): a host's rules belong to the add-on, not an account.
       const spending = ctx.api.spending;
       if (!spending) throw new Error("ctx.api.spending is missing");
       let saves = 0;
@@ -587,6 +619,55 @@ export const scenarios: Scenario[] = [
           error: first.error ?? null,
         },
         second: { saves, saved: second.saved, error: second.error ?? null },
+      };
+    },
+  },
+  {
+    id: "corrected-payslip",
+    rule: "recording a corrected payslip again keeps the salary deposit, linked to the new net-pay transfer",
+    expected: {
+      first: { stored: 4, replaced: 0, linked: 1 },
+      second: { stored: 4, replaced: 1, linked: 1, linkFailed: [], skipped: [] },
+      bank: [["TRANSFER_IN", 2470]],
+      linkedToPayroll: true,
+    },
+    async run(ctx, h) {
+      // Payslips' recordPayroll, as the add-on's own button calls it. The payroll account it makes is shared
+      // by every run on one host, like the spending rules: no other scenario reads it.
+      const bank = await h.account();
+      const payDate = h.daysAgo(10);
+      const original = payslipOf(payDate, 380, 150);
+      await ctx.api.activities.import([cash(bank, "DEPOSIT", original.netPay, "Salary", payDate)]);
+      const matchOf = async (p: Payslip): Promise<SalaryMatch[]> => {
+        const [deposit] = await ctx.api.activities.getAll(bank);
+        return [
+          {
+            payDate: p.payDate,
+            status: "matched",
+            activity: deposit as unknown as SalaryMatch["activity"],
+            candidates: [],
+          },
+        ];
+      };
+      const first = await recordPayroll(ctx, [original], await matchOf(original), 5);
+      // The correction moves 50 from income tax to NI: other rows, same net pay.
+      const corrected = payslipOf(payDate, 330, 200);
+      const second = await recordPayroll(ctx, [corrected], await matchOf(corrected), 5);
+
+      const rows = await ctx.api.activities.getAll(bank);
+      const pair = rows[0] && (await ctx.api.activities.getTransferPair(rows[0].id));
+      return {
+        first: { stored: first.stored, replaced: first.replaced, linked: first.linked },
+        second: {
+          stored: second.stored,
+          replaced: second.replaced,
+          linked: second.linked,
+          linkFailed: second.linkFailed,
+          skipped: second.skipped,
+        },
+        bank: rows.map((r) => [r.activityType, toNumber(r.amount)]),
+        linkedToPayroll:
+          !!pair && [pair.transferOut, pair.transferIn].some((l) => l.accountId !== bank),
       };
     },
   },

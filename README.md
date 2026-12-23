@@ -41,8 +41,7 @@ DESIGN.md, PRODUCT.md   design rules shared by all the add-ons, and what they ar
 
 ```bash
 pnpm install
-pnpm check            # type-check + tests + build, all packages
-pnpm bundle && pnpm check:rules   # the written rules (permissions, routes, versions, theme classes)
+pnpm check            # type-check + tests + build, all packages, then the written rules (pnpm check:rules)
 pnpm test:host        # the host calls on a real Wealthfolio in Docker, in a real browser (CI runs it on pull requests)
 pnpm --filter ./addons/revolut bundle   # → addons/revolut/dist/revolut-addon-<version>.zip
 ```

@@ -15,26 +15,6 @@ export interface Gap {
  * (delete the entry), and any other answer or crash fails it as a new problem.
  */
 export const fakeHostGaps: Record<string, Gap> = {
-  // PR #36 fixes these three (and adds unlinkTransfer): delete their entries at the rebase.
-  "delete-linked-leg": {
-    reason: "the fake deletes only the leg it is asked to; the real host deletes the pair",
-    fake: { value: { left: 1, right: 0 } },
-  },
-  "linked-type-change": {
-    reason:
-      "the fake accepts a new type for a linked leg; the real host refuses and stores nothing",
-    fake: {
-      value: {
-        control: { errors: 0, types: ["WITHDRAWAL"] },
-        refused: false,
-        types: ["WITHDRAWAL"],
-      },
-    },
-  },
-  "unlink-then-delete": {
-    reason: "the fake has no unlinkTransfer",
-    fake: { threw: "activities.unlinkTransfer is not a function" },
-  },
   "link-needs-transfer-types": {
     reason:
       "the fake links a WITHDRAWAL with a DEPOSIT; the real host wants TRANSFER_OUT and TRANSFER_IN",

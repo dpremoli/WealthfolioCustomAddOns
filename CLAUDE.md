@@ -53,15 +53,17 @@ Sandbox rules that bite:
 UI: read `DESIGN.md` before changing a page (and `PRODUCT.md` for who it is for). Add-ons ship no CSS,
 so a class missing from Wealthfolio's stylesheet silently does nothing; `pnpm check:classes`
 fails on it (`tooling/host-classes.txt` lists the classes of Wealthfolio 3.14's add-on
-stylesheet; the script says how to refresh it). The `/impeccable` skill is in `.claude/skills/impeccable`, installed without
+stylesheet; the script says how to refresh it), and `pnpm check:rules` fails on what that lets through
+(`dark:` and palette classes, emoji) and on the other written rules it can decide (manifest permissions,
+routes, versions). The `/impeccable` skill is in `.claude/skills/impeccable`, installed without
 its edit hook; update it with `npx impeccable update`.
 
 Releasing: `pnpm bump <addon> <patch|minor|major>` and merge to main — `release.yml` publishes
 every add-on whose `<addon>-v<version>` tag is missing (see `tooling/release-plan.mjs`). Bump in
 the same PR as any user-facing add-on change you want shipped.
 
-Check before pushing: `pnpm check` (type-check, tests, tooling tests, bundle). CI also runs
-`pnpm check:rules` (the written rules a machine can decide; run it after `pnpm bundle`). A separate
+Check before pushing: `pnpm check` (type-check, tests, tooling tests, `check:classes`, build, then
+`check:rules`, which reads the built `dist/addon.js` files). A separate
 workflow, `host.yml`, runs `pnpm test:host` on pull requests, weekly on the newest image, and by hand on
 any version: the add-ons' host calls on a real, throwaway Wealthfolio in Docker (`packages/host-e2e`; it
 refuses to touch one that has data). The image is pinned in

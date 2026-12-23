@@ -27,6 +27,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm type-check
       - run: pnpm test
+      # Includes the host-class check (the same function as `pnpm check:classes`).
       - run: pnpm test:tooling
       - run: pnpm bundle
       # After the bundle: it reads each add-on's built dist/addon.js.

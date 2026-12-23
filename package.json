@@ -14,7 +14,7 @@
     "check:rules": "node tooling/check-rules.mjs",
     "test": "pnpm -r test",
     "type-check": "pnpm -r type-check",
-    "check": "pnpm type-check && pnpm test && pnpm test:tooling && pnpm check:classes && pnpm build",
+    "check": "pnpm type-check && pnpm test && pnpm test:tooling && pnpm check:classes && pnpm build && pnpm check:rules",
     "format": "prettier --write \"**/*.{ts,tsx,js,json,md,yml}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,js,json,yml}\"",
     "test:tooling": "node --test tooling/tooling.test.mjs tooling/check-rules.test.mjs",

@@ -19,8 +19,8 @@
   "permissions": [
     {
       "category": "accounts",
-      "functions": ["create"],
-      "purpose": "Each scenario makes its own accounts"
+      "functions": ["create", "getAll"],
+      "purpose": "Each scenario makes its own accounts; Payslips' recordPayroll looks for its payroll account"
     },
     {
       "category": "activities",

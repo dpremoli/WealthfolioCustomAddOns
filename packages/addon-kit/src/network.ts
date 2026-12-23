@@ -5,13 +5,15 @@ type NetworkResponse = Awaited<ReturnType<AddonContext["api"]["network"]["reques
 
 /** A non-2xx response from the upstream API. */
 export class HttpError extends Error {
-  constructor(
-    readonly status: number,
-    readonly body: string,
-    message?: string,
-  ) {
+  // No parameter properties in this file: Node's type stripping refuses them, and the contract spec loads
+  // this file (through Payslips' code) in Node.
+  readonly status: number;
+  readonly body: string;
+  constructor(status: number, body: string, message?: string) {
     super(message ?? `Request failed (${status})${body ? `: ${body.slice(0, 300)}` : ""}`);
     this.name = "HttpError";
+    this.status = status;
+    this.body = body;
   }
 }
 
@@ -45,13 +47,16 @@ const TRANSIENT_STATUS = new Set([500, 502, 503, 504]);
 
 /** Raised when Wealthfolio has not approved a network host for the add-on. */
 export class HostNotApprovedError extends Error {
-  constructor(readonly host: string) {
+  // Not a parameter property either (see HttpError).
+  readonly host: string;
+  constructor(host: string) {
     super(
       `Wealthfolio has not approved network access to ${host} for this add-on. Open ` +
         "Settings → Add-ons → this add-on → Permissions, tick the network host that covers " +
         `${host} (installing an update can untick them), save, and try again.`,
     );
     this.name = "HostNotApprovedError";
+    this.host = host;
   }
 }
 

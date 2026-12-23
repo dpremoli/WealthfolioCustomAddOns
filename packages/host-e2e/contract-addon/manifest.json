@@ -1,0 +1,54 @@
+{
+  "id": "wf-contract",
+  "name": "Contract",
+  "version": "1.0.0",
+  "description": "Test-only add-on: runs the contract scenarios through the host's own SDK bridge. Never published.",
+  "author": "wf-addons",
+  "license": "GPL-3.0-only",
+  "main": "dist/addon.js",
+  "sdkVersion": "3.11.0",
+  "minWealthfolioVersion": "3.11.0",
+  "enabled": true,
+  "contributes": {
+    "routes": [{ "id": "contract" }]
+  },
+  "hostDependencies": {
+    "@wealthfolio/addon-sdk": "^3.11.0",
+    "react": "^19.2.0"
+  },
+  "permissions": [
+    {
+      "category": "accounts",
+      "functions": ["create", "getAll"],
+      "purpose": "Each scenario makes its own accounts; Payslips' recordPayroll looks for its payroll account"
+    },
+    {
+      "category": "activities",
+      "functions": [
+        "getAll",
+        "import",
+        "checkImport",
+        "saveMany",
+        "getTransferPair",
+        "linkTransfer",
+        "unlinkTransfer"
+      ],
+      "purpose": "The calls whose answers the scenarios record"
+    },
+    {
+      "category": "spending",
+      "functions": ["getCategories", "getRules", "saveRule", "deleteRule", "rerunRules"],
+      "purpose": "The kit's syncSpendingRules"
+    },
+    {
+      "category": "storage",
+      "functions": ["get", "set", "delete"],
+      "purpose": "Storage limits, and the kit's rule keys"
+    },
+    {
+      "category": "ui",
+      "functions": ["router.add"],
+      "purpose": "A page that shows the outcomes"
+    }
+  ]
+}

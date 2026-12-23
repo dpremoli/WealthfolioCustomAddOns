@@ -1,9 +1,12 @@
 name: CI
 
+# Runs on pull requests, and is called by release.yml before it publishes anything. There is no push
+# trigger: a push to main runs these checks through release.yml. The real-host tests are in host.yml.
+# Never pull_request_target: a pull request from a fork runs its own code here, with a read-only token
+# and no secrets.
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -24,8 +27,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm type-check
       - run: pnpm test
+      # Includes the host-class check (the same function as `pnpm check:classes`).
       - run: pnpm test:tooling
       - run: pnpm bundle
+      # After the bundle: it reads each add-on's built dist/addon.js.
+      - run: pnpm check:rules
       - name: Release preview
         run: pnpm release:plan
       - uses: actions/upload-artifact@v4

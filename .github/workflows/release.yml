@@ -8,6 +8,9 @@ name: Release
 # - Push a tag `<addon>-v<version>` by hand, or run this workflow manually with a tag,
 #   to (re)release one add-on; the tag must match its manifest version.
 # - Run manually with no tag to publish anything still pending.
+#
+# Every one of those first runs ci.yml (the checks; the real-host tests in host.yml are not repeated, the
+# pull request ran them); nothing is published unless it passes.
 on:
   push:
     branches: [main]
@@ -27,6 +30,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   plan:
     runs-on: ubuntu-latest
     outputs:
@@ -46,7 +54,7 @@ jobs:
         run: node tooling/release-plan.mjs "$TAG"
 
   release:
-    needs: plan
+    needs: [plan, checks]
     if: needs.plan.outputs.count != '0'
     runs-on: ubuntu-latest
     strategy:

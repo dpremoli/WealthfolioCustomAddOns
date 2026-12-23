@@ -16,6 +16,8 @@ import {
   recordRefused,
   refusedError,
   saveRefused,
+  saveUpdates,
+  unsavedUpdatesNote,
   withoutUnsaved,
   type ExistingActivityLike,
   type ImportLedger,
@@ -149,6 +151,8 @@ export interface ImportOutcome {
    * wait in `refused` and are sent again at the start of every import.
    */
   unsaved: UnsavedRow[];
+  /** Set when Wealthfolio did not accept some rewrites: those rows stay as they were and are tried again when next read. */
+  updateNote?: string;
   /** Every row Wealthfolio is refusing now (this call's and earlier ones), across accounts. */
   refused: RefusedRows;
 }
@@ -228,34 +232,34 @@ export async function importNew(
 
   // Rewrite rows whose transaction changed since (payee name, notes, settled amount).
   let updated = 0;
+  let updateNote: string | undefined;
   if (stale.length > 0) {
-    // Best effort: a refused update leaves the row as it was, and the next sync retries it.
-    const res = await ctx.api.activities
-      .saveMany({
-        updates: stale.map(({ row, activity }) => ({
-          id: row.id,
-          accountId,
-          activityType: activity.activityType,
-          subtype: activity.subtype ?? null,
-          activityDate: activity.date ?? row.date,
-          amount: activity.amount,
-          currency: activity.currency,
-          comment: activity.comment ?? null,
-          // A row converted to a transfer is between the user's own accounts.
-          ...(activity.isExternal === false ? { metadata: { flow: { is_external: false } } } : {}),
-        })),
-      })
-      .catch(() => null);
-    if (!res) return { imported, updated: 0, duplicates: present.length + adopted.length, skipped, unsaved, refused: refusedNow };
-    const failed = new Set((res.errors ?? []).map((e) => e.id));
+    // A row the host refuses stays as it was and keeps its old ledger entry, so it is tried again
+    // when it is next read; the others are not held up by it.
+    const result = await saveUpdates(
+      (req) => ctx.api.activities.saveMany(req),
+      stale.map(({ row, activity }) => ({
+        id: row.id,
+        accountId,
+        activityType: activity.activityType,
+        subtype: activity.subtype ?? null,
+        activityDate: activity.date ?? row.date,
+        amount: activity.amount,
+        currency: activity.currency,
+        comment: activity.comment ?? null,
+        // A row converted to a transfer is between the user's own accounts.
+        ...(activity.isExternal === false ? { metadata: { flow: { is_external: false } } } : {}),
+      })),
+    );
     for (const { row, activity } of stale) {
-      if (failed.has(row.id) || !activity.id) continue;
+      if (!result.saved.has(row.id) || !activity.id) continue;
       ledger[activity.id] = ledgerEntry(accountId, activity);
       updated++;
     }
     await store.set(KEY_IMPORTED_IDS, ledger);
+    updateNote = unsavedUpdatesNote(result.unsaved);
   }
-  return { imported, updated, duplicates: present.length + adopted.length - updated, skipped, unsaved, refused: refusedNow };
+  return { imported, updated, duplicates: present.length + adopted.length - updated, skipped, unsaved, updateNote, refused: refusedNow };
 }
 
 /**
@@ -275,8 +279,10 @@ export async function stripRefTags(ctx: AddonContext, accountId: string): Promis
     accountId
   );
   await store.set(KEY_IMPORTED_IDS, ledger);
-  const res = await ctx.api.activities.saveMany({
-    updates: tagged.map((a) => ({
+  // One refused row must not cost the others their clean-up.
+  const { saved, unsaved } = await saveUpdates(
+    (req) => ctx.api.activities.saveMany(req),
+    tagged.map((a) => ({
       id: a.id,
       accountId: a.accountId || accountId,
       activityType: a.activityType,
@@ -285,8 +291,10 @@ export async function stripRefTags(ctx: AddonContext, accountId: string): Promis
       currency: a.currency,
       comment: stripRef(a.comment) || null,
     })),
-  });
-  return tagged.length - (res?.errors?.length ?? 0);
+  );
+  const note = unsavedUpdatesNote(unsaved);
+  if (note) ctx.api.logger.warn(note);
+  return saved.size;
 }
 
 function stripRef(comment: string | undefined): string {
@@ -537,6 +545,7 @@ async function syncAll(ctx: AddonContext, onProgress: SyncProgressHandler): Prom
     const outcome = await importNew(ctx, wealthfolioAccountId, desired, legacy, savings);
     imports.push(...desired);
     updated += outcome.updated;
+    if (outcome.updateNote) log.push(outcome.updateNote);
     imported += outcome.imported;
     duplicates += outcome.duplicates;
     skipped += outcome.skipped;

@@ -10,7 +10,8 @@ import { FakeWealthfolio } from "@wf-addons/kit/testing";
 import { describe, expect, it } from "vitest";
 import { KEY_IMPORTED_IDS, KEY_REFUSED } from "../constants";
 import { parseRevolutCsv } from "./csv-parser";
-import { importStatement } from "./import";
+import { importRows, importStatement } from "./import";
+import { mapTransactionToActivity } from "./mapper";
 
 const HEADER = "Type,Product,Started Date,Completed Date,Description,Amount,Fee,Currency,State,Balance";
 const row = (type: string, when: string, description: string, amount: number, balance: number) =>
@@ -132,5 +133,64 @@ describe("importStatement when the host refuses a row on every call", () => {
     expect(out.error).toBeUndefined();
     expect(h.storage.has(KEY_REFUSED)).toBe(false);
     expect(h.rows("wf-gbp").some((r) => r.amount === 20)).toBe(true);
+  });
+});
+
+/**
+ * `saveMany` stores all of a call or none, and refuses by `errors` (a linked transfer leg changed to
+ * WITHDRAWAL) or by throwing (changed to FEE). A rewrite the host refuses must not be counted or
+ * recorded, and must not cost the other rewrites of the call their update.
+ */
+const ACC = "wf-gbp";
+const line = (type: string, id: string, amount: number, comment: string): ActivityImport =>
+  ({ id, accountId: ACC, activityType: type, date: "2024-01-06T10:00:00.000Z", amount, currency: "GBP", comment, isValid: true, isDraft: false }) as ActivityImport;
+
+describe.each([
+  ["WITHDRAWAL", "an entry in errors"],
+  ["FEE", "a throw"],
+])("importRows when the host refuses to rewrite a linked leg as %s (%s)", (type) => {
+  it("stores the other rewrites, counts only those, keeps the refused row's ledger entry, says so, and updates it once unlinked", async () => {
+    const h = host();
+    await importRows(h.ctx, ACC, [line("TRANSFER_OUT", "move", 12, "Move"), line("TRANSFER_IN", "move-in", 12, "Move"), line("WITHDRAWAL", "coffee", 3, "Coffee")]);
+    const out = h.rows(ACC).find((r) => r.activityType === "TRANSFER_OUT")!;
+    const inn = h.rows(ACC).find((r) => r.activityType === "TRANSFER_IN")!;
+    await h.ctx.api.activities.linkTransfer(out.id, inn.id);
+    const before = ledgerOf(h);
+    const desired = () => [line(type, "move", 12, "Move (edited)"), line("WITHDRAWAL", "coffee", 3, "Coffee (edited)")];
+
+    const first = await importRows(h.ctx, ACC, desired());
+    expect(first.updated).toBe(1);
+    expect(first.updateNote).toMatch(/^Wealthfolio did not accept 1 changed row,.*\b12 GBP \(Move \(edited\)\)/);
+    expect(h.rows(ACC).find((r) => r.comment?.startsWith("Coffee"))!.comment).toBe("Coffee (edited)");
+    expect(h.rows(ACC).find((r) => r.id === out.id)).toMatchObject({ activityType: "TRANSFER_OUT", comment: "Move" });
+    const after = ledgerOf(h);
+    expect(after.move).toBe(before.move);
+    expect(after.coffee).not.toBe(before.coffee);
+
+    // Unlinked, the next import rewrites it.
+    await h.ctx.api.activities.unlinkTransfer(out.id, inn.id);
+    const second = await importRows(h.ctx, ACC, desired());
+    expect(second).toMatchObject({ updated: 1, updateNote: undefined });
+    expect(h.rows(ACC).find((r) => r.id === out.id)).toMatchObject({ activityType: type, comment: "Move (edited)" });
+    expect(ledgerOf(h).move).not.toBe(before.move);
+  });
+});
+
+describe("importStatement when the host refuses a rewrite", () => {
+  it("puts the note first in notes and leaves the row as it was", async () => {
+    const h = host();
+    const tesco = statement().find((t) => t.description === "Tesco")!;
+    const [row] = mapTransactionToActivity(tesco, ACC);
+    // As an earlier version imported it: a linked transfer leg, which the statement now maps to WITHDRAWAL.
+    await importRows(h.ctx, ACC, [{ ...row!, activityType: "TRANSFER_OUT" }, { ...row!, id: "partner", activityType: "TRANSFER_IN" }]);
+    const out = h.rows(ACC).find((r) => r.activityType === "TRANSFER_OUT")!;
+    const inn = h.rows(ACC).find((r) => r.activityType === "TRANSFER_IN")!;
+    await h.ctx.api.activities.linkTransfer(out.id, inn.id);
+
+    const result = await importStatement(h.ctx, statement(), MAPPING);
+    expect(result.updated).toBe(0);
+    expect(result.notes[0]).toMatch(/^Wealthfolio did not accept 1 changed row/);
+    expect(result.notes.length).toBeGreaterThan(1);
+    expect(h.rows(ACC).find((r) => r.id === out.id)!.activityType).toBe("TRANSFER_OUT");
   });
 });

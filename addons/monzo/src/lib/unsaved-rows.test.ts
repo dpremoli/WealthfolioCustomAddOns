@@ -7,7 +7,7 @@
 import type { ActivityImport } from "@wealthfolio/addon-sdk";
 import type { ImportLedger } from "@wf-addons/kit";
 import { FakeWealthfolio } from "@wf-addons/kit/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   KEY_AUTHENTICATED_AT,
   KEY_EXPIRES_AT,
@@ -22,7 +22,7 @@ import { json, tx } from "../test-utils";
 import type { MonzoTransaction } from "../types";
 import { importCsvFiles } from "./csv-import";
 import { mapTransactionToActivity } from "./mapper";
-import { importNew, resetSyncHistory, runSync } from "./sync";
+import { importNew, resetSyncHistory, runSync, stripRefTags } from "./sync";
 
 const ACC = "wf-1";
 const host = () => new FakeWealthfolio([{ id: ACC, name: "Monzo Current", currency: "GBP" }]);
@@ -211,5 +211,128 @@ describe("importCsvFiles when the host does not store every row", () => {
     const [again] = await importCsvFiles(h.ctx, [{ name: "march.csv", accountId: ACC, transactions: list }]);
     expect(again).toMatchObject({ imported: 1, duplicates: 2 });
     expect(again.error).toBeUndefined();
+  });
+});
+
+/**
+ * `saveMany` stores all of a call or none, and refuses by `errors` (a linked transfer leg changed to
+ * WITHDRAWAL) or by throwing (changed to FEE). A rewrite the host refuses must not be counted or
+ * recorded, and must not cost the other rewrites of the call their update.
+ */
+const move = (type: string, id: string, comment: string): ActivityImport =>
+  ({ id, accountId: ACC, activityType: type, date: "2026-05-01T12:00:00.000Z", amount: 12, currency: "GBP", comment, isValid: true, isDraft: false }) as ActivityImport;
+const coffee = (comment: string): ActivityImport =>
+  ({ id: "tx_coffee", accountId: ACC, activityType: "WITHDRAWAL", date: "2026-05-01T12:00:00.000Z", amount: 3.5, currency: "GBP", comment, isValid: true, isDraft: false }) as ActivityImport;
+
+/** A linked transfer pair and a plain withdrawal, imported and recorded in the ledger. */
+async function withLinkedPair(h: FakeWealthfolio) {
+  await importNew(h.ctx, ACC, [move("TRANSFER_OUT", "tx_move", "Move"), move("TRANSFER_IN", "tx_move_in", "Move"), coffee("Coffee")]);
+  const out = h.rows(ACC).find((r) => r.activityType === "TRANSFER_OUT")!;
+  const inn = h.rows(ACC).find((r) => r.activityType === "TRANSFER_IN")!;
+  await h.ctx.api.activities.linkTransfer(out.id, inn.id);
+  return { out, inn };
+}
+
+describe.each([
+  ["WITHDRAWAL", "an entry in errors"],
+  ["FEE", "a throw"],
+])("importNew when the host refuses to rewrite a linked leg as %s (%s)", (type) => {
+  it("stores the other rewrites, counts only those, keeps the refused row's ledger entry, says so, and updates it once unlinked", async () => {
+    const h = host();
+    const { out, inn } = await withLinkedPair(h);
+    const before = ledgerOf(h);
+    const desired = () => [move(type, "tx_move", "Move (edited)"), coffee("Coffee (edited)")];
+
+    const first = await importNew(h.ctx, ACC, desired());
+    expect(first.updated).toBe(1);
+    expect(first.updateNote).toMatch(/^Wealthfolio did not accept 1 changed row,.*\b12 GBP \(Move \(edited\)\)/);
+    expect(h.rows(ACC).find((r) => r.comment?.startsWith("Coffee"))!.comment).toBe("Coffee (edited)");
+    expect(h.rows(ACC).find((r) => r.id === out.id)).toMatchObject({ activityType: "TRANSFER_OUT", comment: "Move" });
+    const after = ledgerOf(h);
+    expect(after.tx_move).toBe(before.tx_move);
+    expect(after.tx_coffee).not.toBe(before.tx_coffee);
+
+    // Unlinked, the next import rewrites it.
+    await h.ctx.api.activities.unlinkTransfer(out.id, inn.id);
+    const second = await importNew(h.ctx, ACC, desired());
+    expect(second).toMatchObject({ updated: 1, updateNote: undefined });
+    expect(h.rows(ACC).find((r) => r.id === out.id)).toMatchObject({ activityType: type, comment: "Move (edited)" });
+    expect(ledgerOf(h).tx_move).not.toBe(before.tx_move);
+  });
+});
+
+describe("the refused rewrite is reported by sync and by the CSV import", () => {
+  const syncTx = () => tx({ amount: -1200, description: "Rent", created: new Date(Date.now() - 2 * 86_400_000).toISOString() });
+  /** The transaction as an earlier sync imported it: a linked transfer leg, now mapped to WITHDRAWAL. */
+  async function seeded(h: FakeWealthfolio, t: MonzoTransaction) {
+    const row = mapTransactionToActivity(t, ACC);
+    await importNew(h.ctx, ACC, [
+      { ...row, activityType: "TRANSFER_OUT" },
+      { ...row, id: "partner", activityType: "TRANSFER_IN" },
+    ]);
+    const out = h.rows(ACC).find((r) => r.activityType === "TRANSFER_OUT")!;
+    const inn = h.rows(ACC).find((r) => r.activityType === "TRANSFER_IN")!;
+    await h.ctx.api.activities.linkTransfer(out.id, inn.id);
+    return out;
+  }
+
+  it("runSync logs the note and leaves the row as it was", async () => {
+    const h = host();
+    const t = syncTx();
+    const out = await seeded(h, t);
+    connected(h, [t]);
+
+    const result = await runSync(h.ctx);
+    expect(result.log!.join("\n")).toMatch(/Wealthfolio did not accept 1 changed row/);
+    expect(result.log!.join("\n")).toContain("0 updated");
+    expect(h.rows(ACC).find((r) => r.id === out.id)!.activityType).toBe("TRANSFER_OUT");
+  });
+
+  it("importCsvFiles sends the note through onNote", async () => {
+    const h = host();
+    const t = syncTx();
+    await seeded(h, t);
+    const notes: string[] = [];
+
+    const [out] = await importCsvFiles(h.ctx, [{ name: "may.csv", accountId: ACC, transactions: [t] }], {}, () => {}, {
+      onNote: (n) => notes.push(n),
+    });
+    expect(out.updated).toBe(0);
+    expect(notes.filter((n) => /did not accept 1 changed row/.test(n))).toHaveLength(1);
+  });
+});
+
+describe("stripRefTags when the host refuses one row", () => {
+  async function tagged(h: FakeWealthfolio) {
+    await h.ctx.api.activities.import(
+      ["a", "b", "c"].map(
+        (n) =>
+          ({ accountId: ACC, activityType: "WITHDRAWAL", date: "2026-05-01T12:00:00.000Z", amount: 5, currency: "GBP", comment: `Shop ${n} [ref:tx_${n}]`, forceImport: true, isValid: true, isDraft: false }) as ActivityImport,
+      ),
+    );
+    return h.rows(ACC).find((r) => r.comment?.startsWith("Shop b"))!.id;
+  }
+  const refuseOnly = (h: FakeWealthfolio, id: string, how: "errors" | "throw") => {
+    const real = h.ctx.api.activities.saveMany.bind(h.ctx.api.activities);
+    (h.ctx.api.activities as { saveMany: unknown }).saveMany = async (req: Parameters<typeof real>[0]) => {
+      if (!req.updates?.some((u) => u.id === id)) return real(req);
+      if (how === "throw") throw new Error("The operation could not be completed.");
+      return { created: [], updated: [], deleted: [], createdMappings: [], errors: [{ id, action: "update", message: "Activity not found" }] };
+    };
+  };
+
+  it.each(["errors", "throw"] as const)("cleans the others (%s), counts them, and warns about the one", async (how) => {
+    const h = host();
+    const badId = await tagged(h);
+    refuseOnly(h, badId, how);
+    const warn = vi.fn();
+    h.ctx.api.logger.warn = warn;
+
+    expect(await stripRefTags(h.ctx, ACC)).toBe(2);
+    expect(h.rows(ACC).map((r) => [r.id === badId, r.comment])).toEqual(
+      expect.arrayContaining([[false, "Shop a"], [false, "Shop c"], [true, "Shop b [ref:tx_b]"]]),
+    );
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn.mock.calls[0]![0]).toMatch(/Wealthfolio did not accept 1 changed row/);
   });
 });

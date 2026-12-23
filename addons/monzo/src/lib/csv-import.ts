@@ -109,6 +109,7 @@ async function importFiles(
       savings.forEach((id) => savingsIds.add(id));
       const outcome = await importNew(ctx, file.accountId, activities, legacy, savings);
       imported.push(...activities);
+      if (outcome.updateNote) onNote(`${file.name}: ${outcome.updateNote}`);
       if (flexAccountId) {
         for (const credit of flexCreditsOf(transactions, flexAccountId, categoryLabels)) {
           credits.set(credit.id!, credit);
@@ -138,6 +139,7 @@ async function importFiles(
       imported.push(...credits.values());
       const unsaved = unsavedMessage(credited.unsaved);
       if (unsaved) onNote(`Could not credit the Flex account with all the repayments: ${unsaved}`);
+      if (credited.updateNote) onNote(`Flex account: ${credited.updateNote}`);
     } catch (err) {
       onNote(`Could not credit the Flex account with the repayments: ${(err as Error).message}`);
     }

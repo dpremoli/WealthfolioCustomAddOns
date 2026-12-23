@@ -7,6 +7,7 @@ import {
   pendingRows,
   recordRefused,
   refusedError,
+  releaseTransfers,
   round2,
   saveRefused,
   selectNewActivities,
@@ -208,6 +209,7 @@ export async function recordPayroll(
 
   // A payslip whose rows differ from what the account has is replaced: its old rows go first.
   const stay: Payslip[] = [];
+  let released = 0;
   for (const p of recordable) {
     const { status, recorded } = comparePayslip(planPayroll(p, account.id), existing, p.payDate);
     if (status !== "changed") {
@@ -216,6 +218,8 @@ export async function recordPayroll(
     }
     const gone = new Set(recorded.flatMap((r) => (r.id ? [r.id] : [])));
     try {
+      // Deleting a linked transfer would delete the bank's salary row with it.
+      released += await releaseTransfers(ctx, recorded);
       const res = await ctx.api.activities.saveMany({ deleteIds: [...gone] });
       if (res.errors?.length) throw new Error(res.errors.map((e) => e.message).join("; "));
     } catch (err) {
@@ -258,7 +262,13 @@ export async function recordPayroll(
     const outId = planPayroll(p, account.id).find((r) => r.activityType === "TRANSFER_OUT")?.id;
     const transfer = stored.find((r) => r.activityType === "TRANSFER_OUT" && sourceRefOf(r.comment) === outId);
     if (!transfer) continue; // refused by the host: retried (and linked) on a later run
-    const bank = match.activity;
+    let bank = match.activity;
+    if (released > 0 && bank.accountId) {
+      // Releasing a transfer changed its bank row since `matches` was made.
+      const { id } = bank;
+      const now = (await ctx.api.activities.getAll(bank.accountId)).find((r) => r.id === id);
+      if (now) bank = { ...bank, activityType: now.activityType };
+    }
     const pin = (row: { id: string; accountId?: string }, chosen: "auto" | "manual") =>
       saveLink(ctx, p.payDate, { activityId: row.id, accountId: row.accountId ?? bank.accountId ?? "", chosen });
 

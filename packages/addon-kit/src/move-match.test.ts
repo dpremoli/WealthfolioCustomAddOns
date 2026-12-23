@@ -7,9 +7,11 @@ import {
   matchMoves,
   matchNearest,
   moveLinkNote,
+  releaseTransfers,
   trading212Refs,
   type MoveRow,
 } from "./move-match";
+import { FakeWealthfolio } from "./testing/fake-host";
 
 const DAY = 24 * 60 * 60 * 1000;
 const t0 = Date.parse("2026-03-10T12:00:00.000Z");
@@ -330,5 +332,45 @@ describe("linkMovesBetween", () => {
     expect((await linkMovesBetween(setup({}, [{ id: "A", name: "x" }]).ctx, { mine: ["A"], theirs: () => true })).linked).toBe(0);
     const broken = { api: { accounts: { getAll: async () => { throw new Error("down"); } } } } as unknown as AddonContext;
     expect(await linkMovesBetween(broken, { mine: ["A"], theirs: () => true })).toEqual({ linked: 0, ambiguous: [], failed: ["down"] });
+  });
+});
+
+describe("releaseTransfers", () => {
+  async function linkedPair() {
+    const host = new FakeWealthfolio([
+      { id: "A", name: "Ours" },
+      { id: "B", name: "Bank" },
+    ]);
+    const base = { date: "2026-03-10", amount: 300, currency: "GBP", symbol: "$CASH-GBP", isValid: true, isDraft: false };
+    await host.ctx.api.activities.import([
+      { ...base, accountId: "A", activityType: "TRANSFER_OUT" },
+      { ...base, accountId: "B", activityType: "TRANSFER_IN", comment: "Salary" },
+    ]);
+    const [ours, bank] = [host.rows("A")[0]!, host.rows("B")[0]!];
+    await host.ctx.api.activities.linkTransfer(ours.id, bank.id);
+    return { host, ours, bank };
+  }
+
+  it("lets a linked row be deleted without the bank's row going too", async () => {
+    const { host, ours, bank } = await linkedPair();
+    expect(await releaseTransfers(host.ctx, [ours])).toBe(1);
+    await host.ctx.api.activities.saveMany({ deleteIds: [ours.id] });
+    expect(host.rows()).toMatchObject([{ id: bank.id, activityType: "DEPOSIT", amount: 300, comment: "Salary" }]);
+  });
+
+  it("leaves a pair linked when both halves are going", async () => {
+    const { host, ours, bank } = await linkedPair();
+    expect(await releaseTransfers(host.ctx, [ours, bank])).toBe(0);
+    expect(await releaseTransfers(host.ctx, [ours], (o) => o.accountId === "B")).toBe(0);
+    expect(host.links).toHaveLength(1);
+  });
+
+  it("links the pair again and throws when the other half cannot be put back", async () => {
+    const { host, ours, bank } = await linkedPair();
+    host.ctx.api.activities.saveMany = async () => {
+      throw new Error("locked");
+    };
+    await expect(releaseTransfers(host.ctx, [ours])).rejects.toThrow("locked");
+    expect(host.links).toEqual([[ours.id, bank.id]]);
   });
 });

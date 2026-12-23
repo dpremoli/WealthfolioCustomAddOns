@@ -77,8 +77,11 @@ The note, exactly (not "the next sync": an incremental sync reads only recent tr
 closes before that, or a call stores its rows and then throws, the row matches neither the ledger's old hash nor
 any later change, and is never updated again. `reconcileWithLedger` repairs this: for an id the ledger holds for
 this account with an old hash and no row, take an unclaimed row equal to what the source says now, and record the
-new hash. Only at the id's first appearance in `desired`: at a second one its rewrite may still be pending. A
-sync cut short has not moved its watermark, so the next one reads the same rows.
+new hash. It is a second pass, after the main loop over `desired` and on the rows that are left, so it never takes a
+row that another transaction matches by content. Only for an id that appears once in `desired`, since a second
+one's rewrite may still be pending, and only when the stored hash differs from the new one: otherwise a row the
+user deleted on purpose would claim any identical row. A sync cut short has not moved its watermark, so the next
+one reads the same rows.
 
 **Tests** of `saveUpdates`, comparing `saved` with what the host stored:
 - On `FakeWealthfolio` (after Task 2): a good row beside a linked leg changed to WITHDRAWAL (`errors`), to FEE (throws),
@@ -90,7 +93,8 @@ sync cut short has not moved its watermark, so the next one reads the same rows.
 
 **Tests** of `reconcileWithLedger`: the ledger has the old hash and the account the new row: nothing is stale or
 imported, the new hash is recorded, and the next change is stale. With the same id twice in `desired` and a rewrite
-pending, the ledger does not change.
+pending, the ledger does not change. A row deleted on purpose whose transaction is unchanged claims nothing. A
+deleted row whose transaction changed does not take the row another transaction matches, so nothing is imported twice.
 
 ### Task 2: The fake host
 
@@ -98,7 +102,8 @@ pending, the ledger does not change.
 
 - `saveMany` checks everything, then applies all or nothing, as 3.14.0: an unknown update or delete id is an
   entry in `errors`; so is a linked OUT to WITHDRAWAL or IN to DEPOSIT; any other type change of a linked leg
-  throws "The operation could not be completed."; the result has the full shape, with both legs in `deleted`.
+  throws "The operation could not be completed."; the result has the full shape, with both legs in
+  `deleted`, as objects with an `id` (the SDK's `Activity[]`), not bare ids.
 - `linkTransfer` needs one TRANSFER_OUT and one TRANSFER_IN, in either order, and stores the pair as [out, in].
 - Delete the gaps `link-needs-transfer-types`, `save-many-is-atomic` and `delete-unknown-id`.
 - Four tests in `fake-host.test.ts` link a WITHDRAWAL with a DEPOSIT: give them transfer types. One of them,
@@ -137,6 +142,9 @@ the log and the CSV notes. `stripRefTags` with one refused row cleans the others
   instead of adding a split and deleting the old one, so the account never holds both. For a saved row, change
   `amount` in memory and log "Fixed"; for the others log "Could not fix" with the reason. If any was saved, set
   `importer.lastWriteAt`, so the check against Trading 212 waits for the recalculation, as it does today.
+  If the account already holds the right split too (same symbol and day, amount within 1e-3 of the ratio; an earlier
+  version's refused delete leaves this), delete the wrong row with `deleteRows` instead: patching it would apply the
+  split twice. Catch a refusal and log it.
 - `ActivityImporter.deleteRows(ids): Promise<number>`: **one** call, no chunks, so two legs of a pair cannot fall into
   different calls. Throw if `errors` is not empty; otherwise forget every id in the answer's `deleted`, in every
   account it has read, and return how many there were. Both deletes in `fundExistingCardRows` use it, and log that
@@ -151,7 +159,7 @@ Update `WRONG` and its comment, and say why in the PR. The overlap itself stays 
 
 **Tests:** one missing trade among good ones: the others are fixed and only they are counted; the update carries
 the comment. A split is patched and keeps its id; a refused one logs no "Fixed", does not throw, and the next run
-repairs it. A refused delete of orphaned funding never logs "deleted" and adds no second pair. `deleteRows`
+repairs it. With the wrong and the right split both stored, one is left and the holding is right. A refused delete of orphaned funding never logs "deleted" and adds no second pair. `deleteRows`
 forgets a linked partner it was not given, and nothing when refused. Two refund pairs on one day, linked crosswise,
 end with one funding pair for the one refund left.
 
@@ -175,6 +183,8 @@ Patch bumps for Monzo, Revolut and Trading 212. None for Payslips: none of its c
 ## Out of scope
 
 - Ledger entries already wrong from earlier versions: they look the same as rows the user edited.
+- A rewrite that was stored but not recorded, whose transaction then changes again before the next sync: no row
+  matches the old or the new hash, and the ledger does not hold the one that was written.
 - Editing one linked leg changes the other (both versions copy the comment, 3.14.0 also the date and amount). The
   fake host does not copy this.
 - `refundTwins` choosing legs by position instead of by link: the balance comes out right, see Task 5.

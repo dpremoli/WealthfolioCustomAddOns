@@ -378,6 +378,9 @@ importers:
       '@wf-addons/kit':
         specifier: workspace:*
         version: link:../addon-kit
+      axe-core:
+        specifier: 4.10.3
+        version: 4.10.3
       jsdom:
         specifier: 'catalog:'
         version: 26.1.0
@@ -1402,6 +1405,10 @@ packages:
 
   attr-accept@2.2.5:
     resolution: {integrity: sha512-0bDNnY/u6pPwHDMoF0FieU354oBi0a8rD9FcsLwzcGWbc8KS8KPIi7y+s13OlVY+gMWc/9xEMUgNE6Qm8ZllYQ==}
+    engines: {node: '>=4'}
+
+  axe-core@4.10.3:
+    resolution: {integrity: sha512-Xm7bpRXnDSX2YE2YFfBk2FnF0ep6tmG7xPh8iHee8MIcrgq762Nkce856dYtJYLkuIoYZvGfTs/PbZhideTcEg==}
     engines: {node: '>=4'}
 
   baseline-browser-mapping@2.11.27:
@@ -3499,6 +3506,8 @@ snapshots:
   assertion-error@2.0.1: {}
 
   attr-accept@2.2.5: {}
+
+  axe-core@4.10.3: {}
 
   baseline-browser-mapping@2.11.27: {}
 

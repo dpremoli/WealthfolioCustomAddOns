@@ -20,6 +20,7 @@
     "@wealthfolio/addon-sdk": "catalog:",
     "@wealthfolio/ui": "catalog:",
     "@wf-addons/kit": "workspace:*",
+    "axe-core": "4.10.3",
     "jsdom": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",

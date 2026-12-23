@@ -43,14 +43,16 @@ again. On red, read `gh run view <id> --log-failed`, reproduce it, go to 6. Reru
 outside the change, and say so.
 
 **9. Install.** Only after the merge (the user merged, or told you to) and only if it released something. Watch
-`release.yml` to success (`gh run list --workflow release.yml`, then `gh run watch <id>`), then run
-`pnpm install:live --dry-run` and, if that is clean, `pnpm install:live` yourself; don't leave it to the user. It installs each
-newly released add-on that is already in the user's Wealthfolio, through a throwaway container of the same image, backs up
-the database and the old add-on folders, and swaps the folders on disk. Tell the user what was installed, the
-permission functions it added, and where the backup is; open Wealthfolio tabs need a reload. Stop and ask only if the script
-stops for a network host the user has not approved (they approve it in the UI), or fails. Never uninstall through
-the API to update: that deletes the add-on's saved storage. Pass `--container <name>` if the container is not called
-`Wealthfolio`.
+`release.yml` to success (`gh run list --workflow release.yml`, then `gh run watch <id>`). Check out the merged
+`origin/main` first (`git fetch`, then a worktree or branch at `origin/main`): the script reads the versions from
+the checkout. Then run `pnpm install:live --dry-run` and, if that is clean, `pnpm install:live` yourself; don't leave it
+to the user. It installs each newly released add-on that is already in the user's Wealthfolio, through a throwaway container
+of the same image, backs up the database and the old add-on folders, and swaps the folders on disk. Tell the user what was
+installed, where the backup is, and every permission function it added by name: new permission functions do not stop the
+install (the user asked for releases to be installed directly), but must be named. Open Wealthfolio tabs need a reload.
+A new network host does stop it; tell the user to install that release from file in the UI, where they approve it.
+Ask also if the script fails. Never uninstall through the API to update: that deletes the add-on's saved storage. Pass
+`--container <name>` if the container is not called `Wealthfolio`.
 
 **Limits.** Stages 7 and 8 may go back to 6 three times in total; then stop and ask the user. Anything changed
 after a review goes back to the same reviewer, including how a merge conflict was resolved.
@@ -61,7 +63,8 @@ after a review goes back to the same reviewer, including how a merge conflict wa
   in the PR text;
 - put real financial data in anything public: code, tests, screenshots, commits, PR text;
 - test against the live Wealthfolio container. `pnpm test:host` starts its own. The one allowed contact is
-  `pnpm install:live` in stage 9, which only reads the container's settings and the data folder and swaps add-on files.
+  `pnpm install:live` in stage 9, which reads the container's settings and the data folder, and writes only the
+  add-on folders it updates and `backups/`.
 
 **Finish at a green PR**, unless you were told to merge. Merging to `main` publishes every bumped add-on. Say what
 `pnpm release:plan` would publish and let the user merge, unless they told you to merge in this task; if you merged, go on to

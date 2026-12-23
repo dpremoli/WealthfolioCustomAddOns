@@ -29,7 +29,10 @@ export function parseArgs(argv, env = {}) {
   const opts = { container: env.WEALTHFOLIO_CONTAINER || "Wealthfolio", dryRun: false, profile: null, names: [] };
   for (let i = 0; i < argv.length; i++) {
     const [flag, inline] = argv[i].startsWith("--") ? argv[i].split(/=(.*)/s) : [argv[i]];
-    const value = () => inline ?? argv[++i] ?? fail(`${flag} needs a value`);
+    const value = () => {
+      const v = inline ?? argv[++i];
+      return v && !v.startsWith("--") ? v : fail(`${flag} needs a value`);
+    };
     if (flag === "--") continue;
     else if (flag === "--container") opts.container = value();
     else if (flag === "--profile") opts.profile = value();
@@ -44,6 +47,7 @@ export function parseArgs(argv, env = {}) {
 export function toHostPath(containerPath, mounts) {
   const mount = mounts.find((m) => m.Destination === DATA);
   if (!mount?.Source) throw new Stop(`The container has no folder mounted at ${DATA}.`);
+  if (mounts.some((m) => m.Destination.startsWith(`${DATA}/`))) throw new Stop(`Another mount lies below ${DATA}; refusing.`);
   const p = path.posix.normalize(containerPath);
   if (p !== DATA && !p.startsWith(`${DATA}/`)) throw new Stop(`${containerPath} is outside ${DATA}; refusing to touch it.`);
   return path.join(mount.Source, p.slice(DATA.length));
@@ -53,8 +57,10 @@ export function toHostPath(containerPath, mounts) {
  * Container paths of the add-ons folder and the database. `profilesText` is /data/profiles.json, or null on
  * a host that has none (then `/data/addons` and WF_DB_PATH).
  */
-export function locate(profilesText, { profile = null, dbPath = null } = {}) {
+export function locate(profilesText, { profile = null, dbPath = null, hasBak = false, addonsDirSet = false } = {}) {
   if (profilesText === null) {
+    if (hasBak) throw new Stop("profiles.json is missing but profiles.json.bak exists: something is wrong with the data folder.");
+    if (addonsDirSet) throw new Stop("No profiles.json and the container sets WF_ADDONS_DIR: not supported.");
     if (!dbPath) throw new Stop("No profiles.json in the data folder and the container sets no WF_DB_PATH.");
     return { addons: `${DATA}/addons`, db: dbPath };
   }
@@ -84,15 +90,38 @@ export function compareVersions(a, b) {
 /** Hosts a release asks for that the user has not approved, in the manifest the host wrote on install. */
 export const unapprovedHosts = (m) => (m.network?.allowedHosts ?? []).filter((h) => !(m.network.approvedHosts ?? []).includes(h));
 
-/** `category.function` of every permission function of `now` that `before` (both as the host writes them) lacks. */
+/** `category.function` of every declared function of `now` that `before` (both as the host writes them) does not declare. */
 export function addedFunctions(before, now) {
-  const names = (m) => (m?.permissions ?? []).flatMap((p) => p.functions.map((f) => `${p.category}.${f.name}`));
+  const names = (m) => (m?.permissions ?? []).flatMap((p) => p.functions.filter((f) => f.isDeclared !== false).map((f) => `${p.category}.${f.name}`));
   const had = new Set(names(before));
   return names(now).filter((f) => !had.has(f));
 }
 
 /** "20260102_030405" (UTC), like the stamp of Wealthfolio's own backup names. */
 export const stamp = (d = new Date()) => d.toISOString().replace(/[-:]/g, "").replace("T", "_").slice(0, 15);
+
+/** The live `backups/`, if it exists, must be a real folder at `<real data>/backups`, not a link. */
+export function checkBackupsDir(dataHost) {
+  const backups = path.join(dataHost, "backups");
+  let st;
+  try {
+    st = lstatSync(backups);
+  } catch {
+    return backups;
+  }
+  if (!st.isDirectory() || realpathSync(backups) !== path.join(realpathSync(dataHost), "backups")) throw new Stop(`${backups} is not a plain folder inside the data folder; refusing.`);
+  return backups;
+}
+
+/** Stops if a live manifest.json is not what it was when first read (`items[].was`: its text, or null if absent). */
+export function assertUnchanged(items) {
+  for (const it of items) {
+    const file = path.join(it.live, "manifest.json");
+    if ((existsSync(file) ? readFileSync(file, "utf8") : null) !== it.was) {
+      throw new Stop(`${it.id} changed on disk while the release was being prepared (disabled, updated or edited?). Nothing was swapped; run this again.`);
+    }
+  }
+}
 
 /**
  * Two renames per add-on: the live folder to its backup, the prepared folder to the live place. If the
@@ -134,8 +163,8 @@ const run = (cmd, args, opts = {}) =>
   );
 const docker = (args) => run("docker", args);
 
-const started = new Set(); // throwaway containers not yet removed: a name until `docker run` answers, then the id
-const changes = []; // what has been written in the live data folder so far
+export const started = new Set(); // throwaway containers not yet removed: a name until `docker run` answers, then the id
+export const changes = []; // what has been, or is about to be, written in the live data folder
 let liveStage = null; // the prepared folders in the live backups/, removed on every exit
 let critical = false; // while true a signal waits: backup and swap run to the end
 let pending = null;
@@ -150,11 +179,19 @@ function removeContainer(key) {
     if (Date.now() > until) return false;
   }
 }
-function cleanup() {
-  [...started].forEach(removeContainer);
-  if (liveStage) rmSync(liveStage, { recursive: true, force: true });
+/** Removes what this run started. Never throws: a failure is printed, so it cannot hide the error being handled. */
+export function cleanup(rm = rmSync, stage = liveStage) {
+  for (const key of [...started]) {
+    if (!removeContainer(key)) console.error(`Could not remove the container ${key}. Remove it with: docker rm -f ${key}`);
+    started.delete(key);
+  }
+  try {
+    if (stage) rm(stage, { recursive: true, force: true });
+  } catch (e) {
+    console.error(`Could not remove ${stage}: ${e.message}`);
+  }
 }
-const summary = () => (changes.length ? `Changed in the live data folder: ${changes.join("; ")}.` : "Nothing was changed.");
+export const summary = () => (changes.length ? `Written in the live data folder: ${changes.join("; ")}.` : "Nothing was changed.");
 
 function installHooks() {
   process.on("exit", cleanup);
@@ -222,26 +259,88 @@ function normalise(dir, owner) {
   }
 }
 
-/** SQLite's online backup of the live database, opened read-only, into a 0600 file; answers its quick_check. */
-async function backupDatabase(src, dest) {
-  writeFileSync(dest, "", { mode: 0o600 }); // exists before any data is written
-  const sqlite = await import("node:sqlite").catch(() => null);
-  if (typeof sqlite?.backup !== "function") {
-    if (dest.includes("'")) throw new Stop(`The backup path may not contain a quote: ${dest}`);
-    await run("sqlite3", ["-readonly", src, `.backup '${dest}'`]);
-    return (await run("sqlite3", ["-readonly", dest, "PRAGMA quick_check"])).trim();
-  }
-  const db = new sqlite.DatabaseSync(src, { readOnly: true });
+/**
+ * SQLite's online backup of the database, opened read-only, to `dest`: written to `dest.partial` (0600) and
+ * renamed only when quick_check says ok, deleted otherwise. Each run leaves one such full copy.
+ */
+export async function backupDatabase(src, dest) {
+  const partial = `${dest}.partial`;
+  writeFileSync(partial, "", { mode: 0o600, flag: "wx" }); // exists before any data is written
   try {
-    await sqlite.backup(db, dest);
-  } finally {
-    db.close();
+    const sqlite = await import("node:sqlite").catch(() => null);
+    let check;
+    if (typeof sqlite?.backup === "function") {
+      const db = new sqlite.DatabaseSync(src, { readOnly: true });
+      try {
+        await sqlite.backup(db, partial);
+      } finally {
+        db.close();
+      }
+      const copy = new sqlite.DatabaseSync(partial);
+      try {
+        check = copy.prepare("PRAGMA quick_check").all().map((r) => Object.values(r)[0]).join(";");
+      } finally {
+        copy.close();
+      }
+    } else {
+      if (partial.includes("'")) throw new Stop(`The backup path may not contain a quote: ${partial}`);
+      await run("sqlite3", ["-readonly", src, `.backup '${partial}'`]);
+      check = (await run("sqlite3", ["-readonly", partial, "PRAGMA quick_check"])).trim();
+    }
+    if (check !== "ok") throw new Stop(`The database copy failed its quick_check (${check}).`);
+    renameSync(partial, dest);
+  } catch (e) {
+    for (const f of [partial, `${partial}-wal`, `${partial}-shm`]) rmSync(f, { force: true });
+    throw /not a database/i.test(e.message) ? new Stop(`${e.message}\nThe live database may be encrypted, which this script cannot copy.`) : e;
   }
-  const copy = new sqlite.DatabaseSync(dest);
+}
+
+/**
+ * The part that writes to the live data folder: backups, then the swap. A signal waits until it is done.
+ * Every change is put in `changes` before it is made. `deps` is injectable for tests.
+ * @param {{ dataHost: string, addonsDir: string, dbFile: string, staging: string, plan: { id: string, version: string, was: string | null }[] }} a
+ */
+export async function applyToLive({ dataHost, addonsDir, dbFile, staging, plan, when = stamp() }, deps = {}) {
+  const { backup = backupDatabase, swap = swapAddons } = deps;
+  const backups = checkBackupsDir(dataHost);
+  const rel = (f) => path.relative(dataHost, f);
+  const dbBackup = path.join(backups, `wealthfolio_backup_${when}_before-addon-install.db`);
+  const addonsBackup = path.join(backups, `addons_${when}_before-install`);
+  const owner = statSync(dataHost);
+  critical = true;
   try {
-    return copy.prepare("PRAGMA quick_check").all().map((r) => Object.values(r)[0]).join(";");
+    for (const d of [backups, addonsBackup]) {
+      if (existsSync(d)) continue;
+      changes.push(`${rel(d)} (new folder)`);
+      mkdirSync(d);
+      chmodSync(d, owner.mode & 0o777);
+      chownSync(d, owner.uid, owner.gid);
+    }
+    changes.push(`${rel(dbBackup)} (copy of the database)`);
+    await backup(dbFile, dbBackup).catch((e) => (changes.pop(), Promise.reject(e)));
+    chownSync(dbBackup, owner.uid, owner.gid);
+    liveStage = path.join(backups, `.staging-${when}`); // on the file system of the add-ons, so a rename is atomic
+    cpSync(staging, liveStage, { recursive: true });
+    const items = plan.map((p) => {
+      const live = path.join(addonsDir, p.id);
+      normalise(path.join(liveStage, p.id), existsSync(live) ? statSync(live) : statSync(addonsDir));
+      return { id: p.id, live, was: p.was, staged: path.join(liveStage, p.id), backup: path.join(addonsBackup, p.id) };
+    });
+    assertUnchanged(items);
+    try {
+      swap(items);
+    } finally {
+      changes.push(`add-on folders swapped: ${items.filter((i) => !existsSync(i.staged)).map((i) => i.id).join(", ") || "none"}`);
+    }
+    for (const p of plan) {
+      const v = JSON.parse(readFileSync(path.join(addonsDir, p.id, "manifest.json"), "utf8")).version;
+      if (v !== p.version) throw new Stop(`${p.id} on disk says ${v}, not ${p.version}. The old folder is in ${addonsBackup}.`);
+    }
+    return { dbBackup, addonsBackup };
   } finally {
-    copy.close();
+    critical = false;
+    cleanup();
+    liveStage = null;
   }
 }
 
@@ -264,15 +363,21 @@ export async function main(argv, env = process.env) {
   }
 }
 
+// Only these two environment facts are read from the container, never another value.
+const INSPECT =
+  '{"image":{{json .Image}},"running":{{json .State.Running}},"mounts":{{json .Mounts}},' +
+  '"dbEnv":{{$d := ""}}{{range .Config.Env}}{{if eq (printf "%.11s" .) "WF_DB_PATH="}}{{$d = .}}{{end}}{{end}}{{json $d}},' +
+  '"addonsDirSet":{{$a := false}}{{range .Config.Env}}{{if eq (printf "%.14s" .) "WF_ADDONS_DIR="}}{{$a = true}}{{end}}{{end}}{{json $a}}}';
+
 async function install(opts, work) {
-  const inspect = (format) => docker(["inspect", "--type", "container", "--format", format, opts.container]).catch(() => fail(`No container named ${opts.container} (use --container).`));
-  const live = JSON.parse(await inspect('{"image":{{json .Image}},"mounts":{{json .Mounts}}}'));
+  const live = JSON.parse(await docker(["inspect", "--type", "container", "--format", INSPECT, opts.container]).catch(() => fail(`No container named ${opts.container} (use --container).`)));
+  if (!live.running) throw new Stop(`The container ${opts.container} is not running.`);
   const dataHost = toHostPath(DATA, live.mounts);
   const realData = realpathSync(dataHost);
   const profiles = path.join(dataHost, "profiles.json");
-  // The one environment value read, and only on a host without profiles.json.
-  const dbPath = existsSync(profiles) ? null : JSON.parse(await inspect("{{json .Config.Env}}")).find((v) => v.startsWith("WF_DB_PATH="))?.slice(11);
-  const where = locate(existsSync(profiles) ? readFileSync(profiles, "utf8") : null, { profile: opts.profile, dbPath });
+  const where = locate(existsSync(profiles) ? readFileSync(profiles, "utf8") : null, {
+    profile: opts.profile, dbPath: live.dbEnv.slice(11) || null, hasBak: existsSync(`${profiles}.bak`), addonsDirSet: live.addonsDirSet,
+  });
   const hostPath = (p) => {
     const host = toHostPath(p, live.mounts);
     const real = existsSync(host) ? realpathSync(host) : fail(`${p} does not exist in the data folder.`);
@@ -280,6 +385,7 @@ async function install(opts, work) {
   };
   const addonsDir = hostPath(where.addons);
   const dbFile = hostPath(where.db);
+  const backups = checkBackupsDir(dataHost);
 
   // 2. what is installed and what has a newer, published release
   const repoAddons = readdirSync(path.join(REPO, "addons"), { withFileTypes: true })
@@ -291,8 +397,13 @@ async function install(opts, work) {
     const named = opts.names.includes(a.name) || opts.names.includes(a.id);
     if (opts.names.length && !named) continue;
     const file = path.join(addonsDir, a.id, "manifest.json");
-    const installed = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null;
-    if (!installed && !named) continue; // never installs one that is not there unless it is named
+    const was = existsSync(file) ? readFileSync(file, "utf8") : null;
+    const installed = was && JSON.parse(was);
+    if (!installed && !named) {
+      const held = existsSync(backups) ? readdirSync(backups).filter((d) => /^addons_.*_before-install$/.test(d) && existsSync(path.join(backups, d, a.id))) : [];
+      console.log(`${a.name}: not installed, skipped.${held.length ? ` WARNING: backups/${held.at(-1)} holds it: was it removed since?` : ""}`);
+      continue;
+    }
     if (installed && compareVersions(installed.version, a.version) >= 0) {
       console.log(`${a.name}: installed ${installed.version}, release ${a.version}: nothing newer, skipped.`);
       continue;
@@ -306,7 +417,7 @@ async function install(opts, work) {
       continue;
     }
     await run("gh", ["release", "download", tag, "--pattern", asset, "--dir", work, "--clobber"], { cwd: REPO });
-    plan.push({ ...a, tag, installed, zip: readFileSync(path.join(work, asset)) });
+    plan.push({ ...a, tag, installed, was, zip: readFileSync(path.join(work, asset)) });
   }
   if (!plan.length) return console.log("\nNothing to do.");
 
@@ -317,64 +428,30 @@ async function install(opts, work) {
   const staging = path.join(work, "new");
   mkdirSync(staging);
   for (const p of plan) {
-    const written = await throwaway.api("POST", "/addons/install-zip", {
-      zipDataB64: p.zip.toString("base64"),
-      enableAfterInstall: p.installed ? p.installed.enabled !== false : true,
-      approvedNetworkHosts: p.installed?.network?.approvedHosts ?? [], // the host keeps those the release asks for
-    });
+    const put = (enableAfterInstall) =>
+      throwaway.api("POST", "/addons/install-zip", {
+        zipDataB64: p.zip.toString("base64"),
+        enableAfterInstall,
+        approvedNetworkHosts: p.installed?.network?.approvedHosts ?? [], // the host keeps those the release asks for
+      });
+    const written = await put(true); // a disabled add-on cannot be loaded, so it is checked enabled
     if (written.id !== p.id || written.version !== p.version) throw new Stop(`${p.tag} installed as ${written.id} ${written.version}.`);
     const missing = unapprovedHosts(written);
-    if (missing.length) throw new Stop(`${p.tag} asks for network host(s) you have not approved: ${missing.join(", ")}.\nApprove them in Wealthfolio (Settings, Add-ons) or install this release from file in the UI.`);
+    if (missing.length) throw new Stop(`${p.tag} asks for network host(s) you have not approved: ${missing.join(", ")}.\nInstall this release from file in the Wealthfolio UI, where you approve them.`);
     await throwaway.api("GET", `/addons/runtime/${p.id}`);
+    if (p.installed?.enabled === false) await put(false);
     p.added = addedFunctions(p.installed, written);
     await copyOut(throwaway.id, root, p.id, staging);
   }
   removeContainer(throwaway.id);
 
-  const lines = plan.map((p) => `  ${p.name}: ${p.installed?.version ?? "new"} -> ${p.version}${p.added.length ? `   (new permission functions: ${p.added.join(", ")})` : ""}`);
+  const lines = plan.map((p) => `  ${p.name}: ${p.installed?.version ?? "new"} -> ${p.version}${p.installed?.enabled === false ? " (stays disabled)" : ""}${p.added.length ? `   (new permission functions: ${p.added.join(", ")})` : ""}`);
   if (opts.dryRun) return console.log(`\nDry run: these installed and loaded in the throwaway container:\n${lines.join("\n")}\nNothing was changed (no backup, no swap).`);
 
-  // 5, 6. back up, then swap; a signal waits until this is done
-  const backups = path.join(dataHost, "backups");
-  const when = stamp();
-  const dbBackup = path.join(backups, `wealthfolio_backup_${when}_before-addon-install.db`);
-  const addonsBackup = path.join(backups, `addons_${when}_before-install`);
-  const owner = statSync(dataHost);
-  critical = true;
-  try {
-    const made = [backups, addonsBackup].filter((d) => !existsSync(d));
-    mkdirSync(addonsBackup, { recursive: true });
-    for (const d of made) chownSync(d, owner.uid, owner.gid);
-    changes.push(`${path.relative(dataHost, addonsBackup)} (for the old add-on folders)`);
-    const check = await backupDatabase(dbFile, dbBackup);
-    changes.push(path.relative(dataHost, dbBackup));
-    chownSync(dbBackup, owner.uid, owner.gid);
-    if (check !== "ok") throw new Stop(`The database backup failed its quick_check (${check}). The add-ons were not touched.`);
-    liveStage = path.join(backups, `.staging-${when}`); // on the file system of the add-ons, so a rename is atomic
-    cpSync(staging, liveStage, { recursive: true });
-    const items = plan.map((p) => {
-      const live = path.join(addonsDir, p.id);
-      normalise(path.join(liveStage, p.id), existsSync(live) ? statSync(live) : statSync(addonsDir));
-      return { id: p.id, live, staged: path.join(liveStage, p.id), backup: path.join(addonsBackup, p.id) };
-    });
-    try {
-      swapAddons(items);
-    } finally {
-      changes.push(`add-ons now swapped: ${items.filter((i) => !existsSync(i.staged)).map((i) => i.id).join(", ") || "none"}`);
-    }
-    for (const p of plan) {
-      const v = JSON.parse(readFileSync(path.join(addonsDir, p.id, "manifest.json"), "utf8")).version;
-      if (v !== p.version) throw new Stop(`${p.id} on disk says ${v}, not ${p.version}. The old folder is in ${addonsBackup}.`);
-    }
-  } finally {
-    critical = false;
-    cleanup();
-    liveStage = null;
-  }
-
+  const done = await applyToLive({ dataHost, addonsDir, dbFile, staging, plan });
   console.log(`\nInstalled:\n${lines.join("\n")}`);
-  console.log(`\nDatabase backup: ${dbBackup}\nOld add-on folders: ${addonsBackup}`);
-  if (plan.some((p) => p.installed)) console.log(`To go back, per add-on: move the new folder away, move the old one back:\n  cd ${addonsDir} && mv <id> <id>.new && mv ${addonsBackup}/<id> <id>`);
+  console.log(`\nDatabase backup: ${done.dbBackup}\nOld add-on folders: ${done.addonsBackup}`);
+  if (plan.some((p) => p.installed)) console.log(`To go back, per add-on (the new folder must leave addons/, or the host lists it twice):\n  cd ${addonsDir} && mv <id> ${done.addonsBackup}/<id>.new && mv ${done.addonsBackup}/<id> <id>`);
   console.log("Open Wealthfolio tabs must be reloaded to pick up the new versions.");
 }
 

@@ -61,7 +61,10 @@ for Monzo and Trading 212, the network hosts the add-on declares.
 
 To install a new release into a Wealthfolio running in Docker without the UI, run `pnpm install:live --container <name>`
 (`--dry-run` first to see what it would do). It installs each add-on of this repo that is already there and has a newer
-release, backs up the database and the old add-on folders, and needs no restart; see `tooling/install-live.mjs`.
+release, backs up the database and the old add-on folders, and needs no restart (reload open Wealthfolio tabs). It
+stops if a release asks for a network host you have not approved: install that one from file, as above, and approve
+it there. Every run leaves a full copy of the database in the data folder's `backups/`, and nothing cleans these up.
+See `tooling/install-live.mjs`.
 
 ## Release
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -7,10 +7,17 @@ import {
   Stop,
   SwapError,
   addedFunctions,
+  applyToLive,
+  backupDatabase,
+  changes,
+  checkBackupsDir,
+  cleanup,
   compareVersions,
   locate,
   parseArgs,
   stamp,
+  started,
+  summary,
   swapAddons,
   toHostPath,
   unapprovedHosts,
@@ -25,6 +32,7 @@ test("options: container from the flag, the environment, or the default; names l
   assert.deepEqual(o, { container: "x", dryRun: true, profile: "p1", names: ["monzo"] });
   assert.throws(() => parseArgs(["--nope"]), /Unknown option/);
   assert.throws(() => parseArgs(["--container"]), /needs a value/);
+  assert.throws(() => parseArgs(["--container", "--dry-run"]), /needs a value/);
 });
 
 test("paths: a profile without a legacy root keeps its add-ons and database under /data/profiles/<id>", () => {
@@ -42,6 +50,8 @@ test("paths: a legacy root and database win", () => {
 test("paths: no profiles.json means /data/addons and WF_DB_PATH", () => {
   assert.deepEqual(locate(null, { dbPath: "/data/wealthfolio.db" }), { addons: "/data/addons", db: "/data/wealthfolio.db" });
   assert.throws(() => locate(null), /WF_DB_PATH/);
+  assert.throws(() => locate(null, { dbPath: "/data/x.db", hasBak: true }), /profiles\.json\.bak/);
+  assert.throws(() => locate(null, { dbPath: "/data/x.db", addonsDirSet: true }), /WF_ADDONS_DIR/);
 });
 
 test("paths: several profiles need --profile", () => {
@@ -61,6 +71,7 @@ test("paths: container paths map through the mount, and nothing outside it", () 
   assert.throws(() => toHostPath("/data/../etc", mounts), /outside/);
   assert.throws(() => toHostPath("/database", mounts), /outside/);
   assert.throws(() => toHostPath("/data", []), /no folder mounted/);
+  assert.throws(() => toHostPath("/data/addons", [...mounts, { Source: "/other", Destination: "/data/addons" }]), /Another mount/);
 });
 
 test("versions: plain x.y.z only", () => {
@@ -91,6 +102,10 @@ test("permissions: functions in the new manifest that the installed one lacks, b
   assert.deepEqual(addedFunctions(installed, now), ["activities.saveMany", "spending.getRules"]);
   assert.deepEqual(addedFunctions(now, now), []);
   assert.deepEqual(addedFunctions(null, installed), ["activities.getAll"]);
+  // the host grants only declared functions: detected-only before, declared now, is new
+  const detectedOnly = { permissions: [{ category: "spending", functions: [{ name: "getRules", isDeclared: false, isDetected: true }] }] };
+  assert.deepEqual(addedFunctions(detectedOnly, now), ["activities.getAll", "activities.saveMany", "spending.getRules"]);
+  assert.deepEqual(addedFunctions(now, detectedOnly), []);
 });
 
 test("stamp looks like Wealthfolio's own backup stamps", () => {
@@ -184,4 +199,143 @@ test("swap: an add-on that is not installed only gets the second rename", () => 
   assert.equal(t.read("addons/a"), "new a");
   assert.ok(!existsSync(path.join(t.root, "backup", "a")));
   rmSync(t.root, { recursive: true });
+});
+
+// --- the live data folder, on temporary folders ------------------------------------------------
+
+const sqlite = await import("node:sqlite").catch(() => null);
+const canBackup = typeof sqlite?.backup === "function";
+const temp = () => mkdtempSync(path.join(os.tmpdir(), "install-live-test-"));
+
+function makeDb(file) {
+  const db = new sqlite.DatabaseSync(file);
+  db.exec("CREATE TABLE t (a); INSERT INTO t VALUES (1), (2), (3);");
+  db.close();
+}
+
+test("database backup: a good copy lands under the final name, private, with no partial left", { skip: !canBackup }, async () => {
+  const dir = temp();
+  makeDb(path.join(dir, "app.db"));
+  await backupDatabase(path.join(dir, "app.db"), path.join(dir, "copy.db"));
+  assert.deepEqual(readdirSync(dir).sort(), ["app.db", "copy.db"]);
+  assert.equal(statSync(path.join(dir, "copy.db")).mode & 0o777, 0o600);
+  rmSync(dir, { recursive: true });
+});
+
+test("database backup: a truncated, garbage or missing source leaves nothing under the final name", { skip: !canBackup }, async () => {
+  const dir = temp();
+  makeDb(path.join(dir, "big.db"));
+  const db = new sqlite.DatabaseSync(path.join(dir, "big.db"));
+  db.exec("CREATE TABLE u (b); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000) INSERT INTO u SELECT printf('%0500d', i) FROM n;");
+  db.close();
+  truncateSync(path.join(dir, "big.db"), 20000);
+  writeFileSync(path.join(dir, "garbage.db"), "this is not a database, but it is long enough to be read as one".repeat(100));
+  for (const src of ["big.db", "garbage.db", "missing.db"]) {
+    await assert.rejects(backupDatabase(path.join(dir, src), path.join(dir, `${src}.copy`)), undefined, src);
+    assert.equal(existsSync(path.join(dir, `${src}.copy`)), false, `${src}: no file under the final name`);
+    assert.equal(existsSync(path.join(dir, `${src}.copy.partial`)), false, `${src}: no partial left`);
+  }
+  await assert.rejects(backupDatabase(path.join(dir, "garbage.db"), path.join(dir, "x.db")), /may be encrypted/);
+  rmSync(dir, { recursive: true });
+});
+
+// A data folder with one installed add-on "a" (version 1.0.0), a database, and a prepared 1.1.0 folder.
+function live({ withDb = true } = {}) {
+  const root = temp();
+  const dataHost = path.join(root, "data");
+  const manifest = (v) => JSON.stringify({ id: "a", version: v });
+  mkdirSync(path.join(dataHost, "addons", "a"), { recursive: true });
+  writeFileSync(path.join(dataHost, "addons", "a", "manifest.json"), manifest("1.0.0"));
+  mkdirSync(path.join(root, "new", "a"), { recursive: true });
+  writeFileSync(path.join(root, "new", "a", "manifest.json"), manifest("1.1.0"));
+  if (withDb) makeDb(path.join(dataHost, "app.db"));
+  else writeFileSync(path.join(dataHost, "app.db"), "not a database ".repeat(500));
+  const args = {
+    dataHost,
+    addonsDir: path.join(dataHost, "addons"),
+    dbFile: path.join(dataHost, "app.db"),
+    staging: path.join(root, "new"),
+    plan: [{ id: "a", version: "1.1.0", was: manifest("1.0.0") }],
+    when: "20260101_000000",
+  };
+  return { root, dataHost, args, version: () => JSON.parse(readFileSync(path.join(dataHost, "addons", "a", "manifest.json"), "utf8")).version };
+}
+const left = (dataHost) => readdirSync(path.join(dataHost, "backups")).sort();
+
+test("apply: backs up, swaps, and leaves no staging or partial file", { skip: !canBackup }, async () => {
+  changes.length = 0;
+  const t = live();
+  await applyToLive(t.args);
+  assert.equal(t.version(), "1.1.0");
+  assert.deepEqual(left(t.dataHost), ["addons_20260101_000000_before-install", "wealthfolio_backup_20260101_000000_before-addon-install.db"]);
+  assert.equal(JSON.parse(readFileSync(path.join(t.dataHost, "backups", "addons_20260101_000000_before-install", "a", "manifest.json"), "utf8")).version, "1.0.0");
+  assert.match(summary(), /swapped: a/);
+  rmSync(t.root, { recursive: true });
+});
+
+test("apply: a failed database backup stops before the swap, and the summary tells what exists", { skip: !canBackup }, async () => {
+  changes.length = 0;
+  const t = live({ withDb: false });
+  await assert.rejects(applyToLive(t.args), /encrypted/);
+  assert.equal(t.version(), "1.0.0");
+  assert.deepEqual(left(t.dataHost), ["addons_20260101_000000_before-install"]);
+  assert.match(summary(), /backups \(new folder\)/);
+  assert.doesNotMatch(summary(), /copy of the database|swapped/);
+  rmSync(t.root, { recursive: true });
+});
+
+test("apply: a live manifest that changed since it was read stops the run before the swap", { skip: !canBackup }, async () => {
+  changes.length = 0;
+  const t = live();
+  writeFileSync(path.join(t.dataHost, "addons", "a", "manifest.json"), JSON.stringify({ id: "a", version: "1.0.0", enabled: false }));
+  await assert.rejects(applyToLive(t.args), /changed on disk/);
+  assert.equal(JSON.parse(readFileSync(path.join(t.dataHost, "addons", "a", "manifest.json"), "utf8")).enabled, false);
+  assert.match(summary(), /copy of the database/);
+  assert.doesNotMatch(summary(), /swapped/);
+  assert.equal(readdirSync(path.join(t.dataHost, "backups")).some((n) => n.startsWith(".staging")), false);
+  rmSync(t.root, { recursive: true });
+});
+
+test("apply: a failing swap is reported, with the folders done so far and no staging left", { skip: !canBackup }, async () => {
+  changes.length = 0;
+  const t = live();
+  await assert.rejects(applyToLive(t.args, { swap: () => { throw new SwapError("Stopped at a: boom"); } }), /boom/);
+  assert.match(summary(), /swapped: none/);
+  assert.equal(readdirSync(path.join(t.dataHost, "backups")).some((n) => n.startsWith(".staging")), false);
+  rmSync(t.root, { recursive: true });
+});
+
+test("apply: a backups folder that is a link, or a file, or points elsewhere is refused before anything is written", () => {
+  for (const make of [
+    (d, other) => symlinkSync(other, path.join(d, "backups")),
+    (d) => writeFileSync(path.join(d, "backups"), "x"),
+  ]) {
+    changes.length = 0;
+    const t = live({ withDb: false });
+    const other = path.join(t.root, "elsewhere");
+    mkdirSync(other);
+    make(t.dataHost, other);
+    assert.throws(() => checkBackupsDir(t.dataHost), /not a plain folder/);
+    assert.deepEqual(readdirSync(other), []);
+    assert.equal(summary(), "Nothing was changed.");
+    rmSync(t.root, { recursive: true });
+  }
+  const t = live({ withDb: false });
+  assert.equal(checkBackupsDir(t.dataHost), path.join(t.dataHost, "backups"), "none yet is fine");
+  rmSync(t.root, { recursive: true });
+});
+
+test("cleanup never throws: a container that cannot be removed is named, a failing removal is logged", () => {
+  const logged = [];
+  const log = console.error;
+  console.error = (m) => logged.push(m);
+  try {
+    started.add("wf-install-live-test-does-not-exist");
+    assert.doesNotThrow(() => cleanup(() => { throw new Error("disk gone"); }, "/some/stage"));
+  } finally {
+    console.error = log;
+  }
+  assert.match(logged.join("\n"), /docker rm -f wf-install-live-test-does-not-exist/);
+  assert.match(logged.join("\n"), /Could not remove \/some\/stage: disk gone/);
+  assert.equal(started.size, 0);
 });

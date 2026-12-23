@@ -224,13 +224,13 @@ same with `CLAUDE.md`. The rules aren't listed here, because a copy would go sta
 reported as skipped, and we could not show that GitHub never counts that as a skipped dependency, which
 would stop releases without a message. `release.yml` calls `ci.yml`, which has one job and no inputs.
 
-**Time.** PR 1 is measured on GitHub (three runs); PR 2 is an estimate.
+**Time.** Measured on GitHub: PR 1 over three runs, PR 2 over one.
 
 | | Now | PR 1 | PR 2 |
 | --- | --- | --- | --- |
-| `check` | 1.2–1.5 min | 1.1 min | the same |
-| `host` | — | 0.9 min | about 2 min |
-| Pull request (the two workflows run in parallel) | 1.2–1.5 min | 1.1 min | about 2 min |
+| `check` | 1.2–1.5 min | 1.1 min | 1.8 min |
+| `host` | — | 0.9 min | 2.2 min |
+| Pull request (the two workflows run in parallel) | 1.2–1.5 min | 1.1 min | 2.2 min |
 
 **Release.** `release.yml` already runs type-check and tests for the add-on it releases, the kit's tests, and
 the bundle check. It skips the other add-ons, the tooling tests and the rules check, and doesn't wait for

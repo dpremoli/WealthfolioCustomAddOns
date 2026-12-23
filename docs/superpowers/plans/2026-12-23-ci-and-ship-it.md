@@ -443,7 +443,7 @@ owned the fake host has left these to us: #36 has merged.
 - [x] `saveMany` applies all of a request or none. An unknown id gives an entry in `errors`.
 - [x] Delete `link-needs-transfer-types` and `save-many-is-atomic` from the gap list, and any other entry the
   test reports as fixed (`delete-unknown-id` is in the same function).
-- [ ] `pnpm test` for every add-on. If an add-on's test now fails, it may rely on something the real host
+- [x] `pnpm test` for every add-on. If an add-on's test now fails, it may rely on something the real host
   refuses: that is a possible bug in the add-on. Report it before changing the test.
 
 ### Task 4: Smoke and UI checks
@@ -485,7 +485,7 @@ export interface Finding { check: "sideways-scroll" | "cut-off-text" | "contrast
   tiles and contrast findings. Put the output in the PR text, then delete the worktree.
 - [x] Before #37 the only finding was a cut-off account name in Trading 212's settings, a page #37 rewrites.
   List what remains after it, and report it.
-- [ ] Put the measured `host` time in the spec.
+- [x] Put the measured `host` time in the spec.
 
 ### Task 5: Import flows
 

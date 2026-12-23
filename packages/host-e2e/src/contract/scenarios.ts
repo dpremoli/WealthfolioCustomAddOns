@@ -1,6 +1,7 @@
 // Browser-safe (no Node imports): the contract add-on bundles this for the real host's sandbox.
 import type { ActivityImport, AddonContext } from "@wealthfolio/addon-sdk";
 // By path: the kit exports no entry that carries only this.
+import { saveUpdates } from "../../../addon-kit/src/host-save";
 import { syncSpendingRules, type SpendingRuleSpec } from "../../../addon-kit/src/spending";
 // Payslips' own code, by path, as it is: the scenario checks what that add-on does on the real host.
 import type { Payslip } from "../../../../addons/payslips/src/lib/model";
@@ -408,11 +409,12 @@ export const scenarios: Scenario[] = [
   },
   {
     id: "linked-type-change",
-    rule: "changing the type of a linked leg is refused and stores nothing",
+    rule: "changing the type of a linked leg is refused and stores nothing: OUT to WITHDRAWAL in `errors`, IN to CREDIT by throwing",
     expected: {
       control: { errors: 0, types: ["WITHDRAWAL"] },
-      refused: true,
-      types: ["TRANSFER_OUT"],
+      outToWithdrawal: "errors",
+      inToCredit: "throws",
+      types: [["TRANSFER_OUT"], ["TRANSFER_IN"]],
     },
     async run(ctx, h) {
       // Control: the same call with the same kind of update, a new type, on a row that is not a transfer
@@ -427,30 +429,91 @@ export const scenarios: Scenario[] = [
       });
       const p = await unlinkedPair(ctx, h);
       await ctx.api.activities.linkTransfer(p.out.id, p.inn.id);
-      const answer = await h.refused(
+      const how = (answer: Awaited<ReturnType<typeof ctx.api.activities.saveMany>> | "refused") =>
+        answer === "refused" ? "throws" : answer.errors.length > 0 ? "errors" : "accepted";
+      const toWithdrawal = await h.refused(
         ctx.api.activities.saveMany({ updates: [retype(p.out, "WITHDRAWAL", p.date)] })
+      );
+      const toCredit = await h.refused(
+        ctx.api.activities.saveMany({ updates: [retype(p.inn, "CREDIT", p.date)] })
       );
       return {
         control: {
           errors: accepted.errors.length,
           types: (await held(ctx.api, plain)).map((r) => r[0]),
         },
-        refused: answer === "refused" || answer.errors.length > 0,
-        types: (await held(ctx.api, p.from)).map((r) => r[0]),
+        outToWithdrawal: how(toWithdrawal),
+        inToCredit: how(toCredit),
+        types: [
+          (await held(ctx.api, p.from)).map((r) => r[0]),
+          (await held(ctx.api, p.to)).map((r) => r[0]),
+        ],
       };
     },
   },
   {
     id: "delete-linked-leg",
-    rule: "deleting one leg of a linked pair deletes the other",
-    expected: { left: 0, right: 0 },
+    rule: "deleting one leg of a linked pair deletes the other, and `deleted` lists both legs",
+    expected: { left: 0, right: 0, errors: 0, deletedBoth: true, deletedCount: 2 },
     async run(ctx, h) {
       const p = await unlinkedPair(ctx, h);
       await ctx.api.activities.linkTransfer(p.out.id, p.inn.id);
-      await ctx.api.activities.saveMany({ deleteIds: [p.inn.id] });
+      const result = await ctx.api.activities.saveMany({ deleteIds: [p.inn.id] });
+      const listed = result.deleted.map((d) => d.id);
       return {
         left: (await held(ctx.api, p.from)).length,
         right: (await held(ctx.api, p.to)).length,
+        errors: result.errors.length,
+        deletedBoth: [p.out.id, p.inn.id].every((id) => listed.includes(id)),
+        deletedCount: listed.length,
+      };
+    },
+  },
+  {
+    id: "split-amount-patched",
+    rule: "an update that changes a SPLIT's `amount` stores it as sent and keeps the asset",
+    expected: { before: 0.0096, after: 0.96, symbol: "VUSA", errors: 0 },
+    async run(ctx, h) {
+      const a = await h.account("SECURITIES");
+      const date = h.daysAgo(10);
+      await ctx.api.activities.import([
+        {
+          accountId: a,
+          activityType: "SPLIT",
+          date,
+          symbol: "VUSA",
+          exchangeMic: "XLON",
+          instrumentType: "EQUITY",
+          quoteCcy: "GBP",
+          amount: 0.0096,
+          currency: "GBP",
+          comment: "split",
+          isValid: true,
+          isDraft: false,
+        },
+      ]);
+      const [row] = await ctx.api.activities.getAll(a);
+      // Read before the update: the fake host's rows are live objects.
+      const before = toNumber(row?.amount);
+      const result = await ctx.api.activities.saveMany({
+        updates: [
+          {
+            id: row!.id,
+            accountId: a,
+            activityType: "SPLIT",
+            activityDate: date,
+            amount: 0.96,
+            currency: "GBP",
+            comment: "split",
+          },
+        ],
+      });
+      const [after] = await ctx.api.activities.getAll(a);
+      return {
+        before,
+        after: toNumber(after?.amount),
+        symbol: after?.assetSymbol ?? null,
+        errors: result.errors.length,
       };
     },
   },
@@ -529,6 +592,46 @@ export const scenarios: Scenario[] = [
       return {
         errors: result.errors.length,
         amountAfter: (await held(ctx.api, a)).map((r) => r[1]),
+      };
+    },
+  },
+  {
+    id: "refused-update-is-isolated",
+    rule: "the kit's saveUpdates saves the good updates beside one for an unknown id, however the host refuses it",
+    expected: { saved: 2, unsaved: ["no-such-activity"], amounts: [["one", 10], ["two", 20]] },
+    async run(ctx, h) {
+      const a = await h.account();
+      const date = h.daysAgo(3);
+      await ctx.api.activities.import([
+        cash(a, "DEPOSIT", 1, "one", date),
+        cash(a, "DEPOSIT", 2, "two", date),
+      ]);
+      const rows = await ctx.api.activities.getAll(a);
+      const change = (comment: string, amount: number) => ({
+        ...retype(rows.find((r) => r.comment === comment)!, "DEPOSIT", date),
+        amount,
+        comment,
+      });
+      const result = await saveUpdates(
+        (request) => ctx.api.activities.saveMany(request),
+        [
+          change("one", 10),
+          {
+            id: "no-such-activity",
+            accountId: a,
+            activityType: "DEPOSIT",
+            activityDate: date,
+            amount: 5,
+            currency: "GBP",
+            comment: "none",
+          },
+          change("two", 20),
+        ]
+      );
+      return {
+        saved: result.saved.size,
+        unsaved: result.unsaved.map((u) => u.update.id),
+        amounts: (await held(ctx.api, a)).map((r) => [r[2], r[1]]),
       };
     },
   },

@@ -107,16 +107,17 @@ scenario must give exactly that answer:
 - the recorded wrong answer: the test passes;
 - anything else, including a crash with any other message than a recorded one: the test fails as a new problem.
 
-Seen in the spike, for the fake host before #35 to #37 merged (the first three are fixed and their entries deleted):
+Seen in the spike, for the fake host before #35 to #37 merged. The first six rows are fixed and have no entry; four gaps
+remain in `known-gaps.ts` (the last four rows):
 
 | Scenario | Real 3.14.0 | Fake host |
 | --- | --- | --- |
-| delete one leg of a linked pair | deletes both | deletes one (fixed in #36) |
+| delete one leg of a linked pair | deletes both, `deleted` lists both | deletes one (fixed in #36) |
 | change a linked leg's type | refused, nothing stored | accepted (fixed in #36) |
 | `unlinkTransfer` | works; the bank row then survives deleting the other | missing (added in #36) |
 | link a WITHDRAWAL with a DEPOSIT | refused; needs TRANSFER_OUT and TRANSFER_IN | accepted (fixed in PR 2) |
 | `saveMany` with one good update and one for an unknown id | stores neither, answers with `errors` | stores the good one (fixed in PR 2) |
-| `saveMany` deleting an unknown id | an entry in `errors` | reported as deleted |
+| `saveMany` deleting an unknown id | an entry in `errors` | reported as deleted (fixed in PR 2) |
 | amounts and dates from `getAll` | strings | numbers and a `Date` |
 | rows skipped when one has a bad date | 1 | 2 |
 | calling a function the manifest doesn't declare | refused | accepted |
@@ -314,8 +315,8 @@ otherwise in this task.
 - **Enforcing unused permissions.** Not a rule in this repo. Trading 212 does declare
   `snapshots.getAll` and `snapshots.delete` without calling them; worth a look.
 - **Pull requests against `latest`.** A host release would turn unrelated PRs red. The weekly run does it.
-- **Weekly runs on 3.11.0.** The pinned version is 3.14.0. It can be run by hand; two contract scenarios are known
-  to differ there (changing a linked leg's type, updating an unknown id).
+- **Weekly runs on 3.11.0.** The pinned version is 3.14.0. It can be run by hand; four contract scenarios are known
+  to differ there (`linked-type-change`, `unlink-then-delete`, `update-unknown-id`, `save-many-is-atomic`), as `host.yml` says.
 - **Checking versions quoted in the README.** Parsing prose is brittle, and a stale number there breaks nothing.
 
 ## Risks
@@ -326,4 +327,5 @@ otherwise in this task.
 - No branch protection: a red PR can still be merged. Requiring `check` and `host` is a repository
   setting only the owner can change.
 - Recorded wrong answers may change when other PRs merge. At the rebase onto #35 to #37 three entries closed
-  (the fake host now answers as the real one) and no other answer changed; seven gaps remain.
+  (the fake host now answers as the real one) and no other answer changed; seven gaps remained, and four remain
+  after PR 2 closed `link-needs-transfer-types`, `save-many-is-atomic` and `delete-unknown-id`.

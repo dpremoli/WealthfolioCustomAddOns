@@ -139,7 +139,7 @@ There is one breakpoint, `sm` (640px). Write the phone layout first.
 - **Button rows:** always `flex-wrap`.
 - **Text beside an icon:** `items-start` on the row and `shrink-0` on the icon.
 
-**The Host Stylesheet Rule.** An add-on's class works only if Wealthfolio's own stylesheet contains it; otherwise it silently does nothing. Use direction-neutral spacing (`ms-*`, `me-*`, `ps-*`, `pe-*`, `text-start`, `text-end`), never `ml-*`, `mr-*`, `pl-*`, `pr-*` or `text-left`/`text-right`, and no arbitrary sizes such as `text-[11px]`. `pnpm check:classes` (part of `pnpm check`) fails on any class missing from `tooling/host-classes.txt`, the list for Wealthfolio 3.13.
+**The Host Stylesheet Rule.** An add-on's class works only if Wealthfolio's own stylesheet contains it; otherwise it silently does nothing. Use direction-neutral spacing (`ms-*`, `me-*`, `ps-*`, `pe-*`, `text-start`, `text-end`), never `ml-*`, `mr-*`, `pl-*`, `pr-*` or `text-left`/`text-right`, and no arbitrary sizes such as `text-[11px]`. `pnpm check:classes` (part of `pnpm check`) fails on any class missing from `tooling/host-classes.txt`, the list for Wealthfolio 3.14's add-on stylesheet.
 
 ## Elevation & Depth
 

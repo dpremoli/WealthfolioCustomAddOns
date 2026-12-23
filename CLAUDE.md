@@ -50,8 +50,8 @@ Sandbox rules that bite:
 
 UI: read `DESIGN.md` before changing a page (and `PRODUCT.md` for who it is for). Add-ons ship no CSS,
 so a class missing from Wealthfolio's stylesheet silently does nothing; `pnpm check:classes`
-fails on it (`tooling/host-classes.txt` lists the classes of Wealthfolio 3.13; refresh it with
-`node tooling/check-host-classes.mjs --refresh <host.css>`). The `/impeccable` skill is in `.claude/skills/impeccable`, installed without
+fails on it (`tooling/host-classes.txt` lists the classes of Wealthfolio 3.14's add-on
+stylesheet; the script says how to refresh it). The `/impeccable` skill is in `.claude/skills/impeccable`, installed without
 its edit hook; update it with `npx impeccable update`.
 
 Releasing: `pnpm bump <addon> <patch|minor|major>` and merge to main — `release.yml` publishes

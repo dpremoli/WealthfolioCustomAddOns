@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Add-ons ship no CSS: a Tailwind class only works if the host's own stylesheet already has it.
 // `tooling/host-classes.txt` lists the class names in the Wealthfolio host CSS (one per line,
-// refreshed with `--refresh <host.css>` from the version the add-ons target). This fails on any
+// taken from Wealthfolio 3.14.0; refresh with `--refresh <file>`, where the file is
+// `app/dist/__generated__/addon-sandbox-runtime.css` in the Wealthfolio image: the stylesheet the
+// add-on frame loads, which has fewer classes than the app's own `assets/main-*.css`). This fails on any
 // class in an add-on's className that the host doesn't define, so a dead class (`mr-1` after the
 // host moved to logical properties, `text-amber-700`, `text-[11px]`) can't slip in unnoticed.
 import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";

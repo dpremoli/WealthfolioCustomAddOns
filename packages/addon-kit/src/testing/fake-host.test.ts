@@ -32,12 +32,28 @@ describe("FakeWealthfolio transfer links", () => {
     expect(host.links).toEqual([[out.id, inn.id]]);
   });
 
-  it("drops the link of a deleted activity, so the other leg can be linked again", async () => {
+  it("deletes both legs when one leg of a linked pair is deleted, like the host", async () => {
     const { host, out, inn } = await setup();
     await host.ctx.api.activities.linkTransfer(out.id, inn.id);
     await host.ctx.api.activities.saveMany({ deleteIds: [out.id] });
     expect(host.links).toEqual([]);
-    expect(await host.ctx.api.activities.getTransferPair(inn.id)).toBeNull();
+    expect(host.rows()).toEqual([]);
+  });
+
+  it("deletes only the one leg after the pair is unlinked", async () => {
+    const { host, out, inn } = await setup();
+    await host.ctx.api.activities.linkTransfer(out.id, inn.id);
+    await host.ctx.api.activities.unlinkTransfer(inn.id, out.id);
+    await host.ctx.api.activities.saveMany({ deleteIds: [out.id] });
+    expect(host.rows().map((r) => r.id)).toEqual([inn.id]);
+  });
+
+  it("refuses to change the type of a linked leg, and stores nothing of that call", async () => {
+    const { host, out, inn } = await setup();
+    await host.ctx.api.activities.linkTransfer(out.id, inn.id);
+    const update = { id: out.id, accountId: "a", activityType: "FEE", comment: "changed" } as never;
+    await expect(host.ctx.api.activities.saveMany({ updates: [update] })).rejects.toThrow(/Unlink the transfer pair/);
+    expect(host.rows("a")[0]).toMatchObject({ activityType: "WITHDRAWAL", comment: "out" });
   });
 });
 

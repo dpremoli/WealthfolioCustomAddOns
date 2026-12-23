@@ -612,3 +612,18 @@ are never candidates, and rows are not touched without a match. The Monzo add-on
 matcher from its side (`matchWithCashIsa`). A converted row no longer matches its ledger hash,
 so a later CSV import neither rewrites it nor imports it again. `adoptUntrackedRows` (kit
 `reconcile.ts`) stops a transfer made by hand being imported a second time.
+
+### The Cash ISA's bank reference
+
+`cash-isa-refs.ts` writes the Cash ISA's side of a bank row that quotes a reference saved in
+`CashIsaState.refs`. `startAutoSync` calls it on every trigger (`syncCashIsaFromBank`), and
+`importCashIsa` after its own matching; `withCashIsaLock` keeps the two from running at once.
+
+- Every row it writes is recorded in `t212_cash_isa_bankref_sides` with its bank row, before linking.
+  It is an assumption until a CSV row adopts it (`confirmWrittenSides`). A bank row never gets a
+  second side.
+- An assumed row is contradicted when the Cash ISA's own rows hold an unlinked move in the same
+  direction within `MOVE_MATCH_WINDOW_MS`, or run past the bank row by more than that. It is then
+  unlinked, and one `saveMany` restores the bank row and deletes ours. The order matters: the host
+  deletes both halves of a linked pair, and refuses to change the type of one.
+- Bank rows that the export contradicts are kept in `t212_cash_isa_bankref_unmatched` for Settings.

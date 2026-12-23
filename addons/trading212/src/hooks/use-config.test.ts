@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { FakeWealthfolio } from "@wf-addons/kit/testing";
 import {
   addConnection,
   addDividendShares,
@@ -274,6 +275,26 @@ describe("clearAccountData", () => {
 
     expect(deleted).toEqual(["a1", "a2"]);
     expect(storage.has("t212_sync_c1")).toBe(false);
+  });
+
+  it("keeps the bank's half of a linked transfer, and deletes card funding whole", async () => {
+    const host = new FakeWealthfolio([
+      { id: "inv", name: "Invest", provider: "trading212-addon", providerAccountId: "1" },
+      { id: "card", name: "Card", provider: "trading212-addon", providerAccountId: "1-card" },
+      { id: "bank", name: "Bank" },
+    ]);
+    const add = async (accountId: string, activityType: "TRANSFER_IN" | "TRANSFER_OUT", amount: number) => {
+      await host.ctx.api.activities.import([
+        { accountId, activityType, amount, date: "2026-03-10", currency: "GBP", symbol: "$CASH-GBP", isValid: true, isDraft: false },
+      ]);
+      return host.rows(accountId).at(-1)!.id;
+    };
+    await host.ctx.api.activities.linkTransfer(await add("bank", "TRANSFER_OUT", 300), await add("inv", "TRANSFER_IN", 300));
+    await host.ctx.api.activities.linkTransfer(await add("inv", "TRANSFER_OUT", 5), await add("card", "TRANSFER_IN", 5));
+
+    await clearAccountData(host.ctx, "c1", "inv", "TRANSACTIONS");
+
+    expect(host.rows()).toMatchObject([{ accountId: "bank", activityType: "WITHDRAWAL", amount: 300 }]);
   });
 
   it("stops at a delete the host refuses, before resetting sync state", async () => {

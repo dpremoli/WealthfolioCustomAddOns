@@ -79,6 +79,8 @@ export {
   matchMoves,
   matchNearest,
   moveLinkNote,
+  moveUpdate,
+  releaseTransfers,
   type MoveLinkOutcome,
   type MoveMatches,
   type MoveRow,

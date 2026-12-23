@@ -43,8 +43,6 @@ Merge order for the user: **#35, #36, #37, PR 1, PR 2.**
   `linked-type-change`, `unlink-then-delete`).
 - [ ] Add the `corrected-payslip` scenario (Task 2).
 - [ ] Record changed wrong answers again, and explain each in the PR text.
-- [ ] #37 leaves the Payslips page with no palette class, which makes the `PAPER_PAGES` entry in
-  `tooling/check-rules.mjs` stale and fails the check on it: delete the entry.
 - [ ] #36 and #37 both edit Trading 212's `manifest.json` and conflict there. Keep #36's `unlinkTransfer`
   permission in the merge, and #37's changes besides.
 - [ ] Add `&& pnpm check:rules` to the end of the `check` script, which #37 has edited.
@@ -196,9 +194,10 @@ Every result below was seen on the real 3.14.0 in the spike:
 
 - **Controls.** `h.refused` only rethrows a `TypeError`, and the real host's bridge passes none on (a misspelt
   function or missing arguments arrive as a plain `Error`), so a scenario that expects a refusal also makes a
-  call through the same function that must succeed, unwrapped: `link-needs-transfer-types`,
-  `linked-type-change` (a new type for a deposit), `storage-limits` (a small value), `undeclared-call` (a
-  declared `activities.getAll`). Confirm any changed `expected` on the real host. Seen there: 3.14.0's `import`
+  call that must succeed, unwrapped, through the same function: `link-needs-transfer-types`,
+  `linked-type-change` (a new type for a deposit), `storage-limits` (a small value). `undeclared-call` is
+  the exception: its control is a declared `activities.getAll`, another function, so it does not show the
+  refusal is about the permission (a misspelt `getHoldings` would pass); the type-check catches that. Confirm any changed `expected` on the real host. Seen there: 3.14.0's `import`
   already links a same-day `TRANSFER_OUT`/`TRANSFER_IN` pair, so `unlinkedPair` is linked before `linkTransfer`
   and that scenario's "linked" shows only that the call is accepted; and the host refuses a new type for
   any transfer leg, which is why `linked-type-change`'s control is a deposit, not an unlinked leg.
@@ -361,7 +360,7 @@ agree it with that session or the user first.
 available; if not, say CI will run it. On a failure, go back to 6.
 
 **8. Push and watch (you).** Merge `origin/main` in if it moved. Push, open the PR, run
-`gh pr checks <n> --watch`. On red, read `gh run view <id> --log-failed`, reproduce it, go back to 6. Rerun a
+`gh pr checks <n> --watch` (right after the PR opens it may find no checks: wait and try again). On red, read `gh run view <id> --log-failed`, reproduce it, go back to 6. Rerun a
 job only for a failure outside the change, and say so.
 
 **Limits.** Stages 7 and 8 may go back to 6 three times in total; then stop and ask the user. Anything changed

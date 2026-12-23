@@ -37,8 +37,9 @@ agree it with that session or the user first.
 available; if not, say CI will run it. On a failure, go to 6 with the failure as the finding.
 
 **8. Push and watch.** Merge `origin/main` in if it moved, and repeat 7. Push, open the PR, run
-`gh pr checks <n> --watch`. On red, read `gh run view <id> --log-failed`, reproduce it, go to 6. Rerun a job
-only for a failure outside the change, and say so.
+`gh pr checks <n> --watch`; right after the PR opens it may find no checks yet: wait a few seconds and try
+again. On red, read `gh run view <id> --log-failed`, reproduce it, go to 6. Rerun a job only for a failure
+outside the change, and say so.
 
 **Limits.** Stages 7 and 8 may go back to 6 three times in total; then stop and ask the user. Anything changed
 after a review goes back to the same reviewer, including how a merge conflict was resolved.

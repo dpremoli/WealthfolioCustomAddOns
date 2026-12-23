@@ -289,8 +289,12 @@ export async function checkRules(
 
   /**
    * What an add-on can reach from its addon.tsx: follows every identifier to its declaration, in the
-   * add-on and the kit, one top-level statement at a time. Calls through `any` or a computed key are
-   * invisible to it.
+   * add-on and the kit, one top-level statement at a time. It sees `ctx.api.x.y()`, a bracket call with a
+   * string literal, and a destructured name or a nested pattern with plain or renamed keys. It still misses:
+   * a string-literal or computed key inside a destructuring pattern (`const { "getAll": f } = ...`,
+   * `const { [k]: f } = ...`), destructuring assignment (`({ getAll: f } = ctx.api.activities)`), a
+   * `req.auth = { secretKey }` set after the request object was made, and calls through `any` or a computed
+   * key. A permission used only that way is not reported as missing.
    */
   function reach(entry) {
     const used = new Map(); // "category.fn" -> { where, how }
@@ -413,10 +417,26 @@ export async function checkRules(
       : ts.isPropertyAssignment(p) && checker.getTypeAtLocation(p.initializer);
     return t?.isStringLiteral() ? t.value : undefined;
   };
-  // `pages` in `registerPages(ctx, id, pages)` -> the array literal in `const pages = [...]`.
+  // `pages` in `registerPages(ctx, id, pages)` -> the array literal in `const pages = [...]`. If the name
+  // is used anywhere else (`pages.push(...)`, a reassignment, an export), the literal is not what
+  // registerPages gets: `changed` is true and the list is treated as unreadable.
   const arrayOf = (e) => {
-    const d = ts.isIdentifier(e) ? checker.getSymbolAtLocation(e)?.valueDeclaration : undefined;
-    return d && ts.isVariableDeclaration(d) && d.initializer ? d.initializer : e;
+    const symbol = ts.isIdentifier(e) ? checker.getSymbolAtLocation(e) : undefined;
+    const d = symbol?.valueDeclaration;
+    if (!d || !ts.isVariableDeclaration(d) || !d.initializer) return { list: e };
+    let changed = d.parent.parent?.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+    const look = (n) => {
+      if (
+        ts.isIdentifier(n) &&
+        n !== d.name &&
+        n !== e &&
+        checker.getSymbolAtLocation(n) === symbol
+      )
+        changed = true;
+      if (!changed) ts.forEachChild(n, look);
+    };
+    for (const f of program.getSourceFiles().filter((f) => isOwn(f.fileName))) look(f);
+    return { list: d.initializer, changed };
   };
   for (const a of withEntry) {
     const pages = new Map(); // id -> { path, node }
@@ -439,10 +459,16 @@ export async function checkRules(
           ts.isIdentifier(n.expression) &&
           n.expression.text === "registerPages"
         ) {
-          const list = n.arguments[2] && arrayOf(n.arguments[2]);
-          if (!list || !ts.isArrayLiteralExpression(list))
+          const { list, changed } = n.arguments[2] ? arrayOf(n.arguments[2]) : {};
+          if (changed)
+            skip(
+              n,
+              "the list given to registerPages is also used elsewhere (push, reassignment, export)"
+            );
+          else if (!list || !ts.isArrayLiteralExpression(list))
             skip(n, "registerPages is not given an array literal");
-          for (const el of list?.elements ?? []) {
+          // One unreadable list is enough to skip the comparison, so its elements don't matter then.
+          for (const el of unreadable ? [] : list.elements) {
             const prop = (name) => el.properties?.find((x) => x.name?.text === name);
             const id = prop("id") && literal(prop("id"));
             const pagePath = prop("path") ? literal(prop("path")) : "";
@@ -512,11 +538,14 @@ function compareVersions(a, b) {
  * `text` with every comment replaced by spaces (newlines kept, so line numbers hold). The parser says
  * what is a comment: `//` in a string or in JSX text is not one, and `{/* … *\/}` is.
  */
-function blankComments(ts, text, file) {
+export function blankComments(ts, text, file) {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const spans = new Map(); // start -> end
   const walk = (n) => {
     if (n.kind === ts.SyntaxKind.JsxText) return;
+    // The text of a JSDoc comment is not code and holds no comments of its own; its tags are nodes whose
+    // positions fall inside it, so a `//` there would otherwise start a "comment" that runs on past its end.
+    if (n.kind >= ts.SyntaxKind.FirstJSDocNode && n.kind <= ts.SyntaxKind.LastJSDocNode) return;
     // A SyntaxList starts where its first child does, which may be JSX text; its children are walked.
     if (n.kind !== ts.SyntaxKind.SyntaxList)
       for (const c of [
@@ -530,6 +559,7 @@ function blankComments(ts, text, file) {
   let out = "";
   let at = 0;
   for (const [start, end] of [...spans].sort((x, y) => x[0] - y[0])) {
+    if (start < at) continue; // inside a span already blanked: never repeat text
     out += text.slice(at, start) + text.slice(start, end).replace(/[^\n]/g, " ");
     at = end;
   }

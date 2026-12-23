@@ -12,7 +12,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkRules } from "./check-rules.mjs";
+import { createRequire } from "node:module";
+import { blankComments, checkRules } from "./check-rules.mjs";
 
 // Small made-up projects in a temporary folder, with the real TypeScript and SDK linked in. One
 // project holds an add-on per scenario, so the slow part (a TypeScript program) runs once or twice.
@@ -161,6 +162,28 @@ const addons = {
       'import { registerPages } from "@wf-addons/kit";\n'
     ),
   },
+  // The list is changed after it is declared: what registerPages gets is not what the literal says.
+  routespush: {
+    manifest: manifest({ contributes: { routes: [{ id: "a" }, { id: "z" }] } }),
+    src: enable(
+      'const pages = [{ id: "a", component: 1 }];\npages.push({ id: "z", component: 1 });\nregisterPages(ctx, "x-addon", pages);',
+      'import { registerPages } from "@wf-addons/kit";\n'
+    ),
+  },
+  routesused: {
+    manifest: manifest({ contributes: { routes: [{ id: "a" }, { id: "z" }] } }),
+    src: enable(
+      'const pages = [{ id: "a", component: 1 }];\nvoid pages.length;\nregisterPages(ctx, "x-addon", pages);',
+      'import { registerPages } from "@wf-addons/kit";\n'
+    ),
+  },
+  routesnone: {
+    manifest: manifest({ contributes: { routes: [{ id: "a" }] } }),
+    src: enable(
+      'registerPages(ctx, "x-addon");',
+      'import { registerPages } from "@wf-addons/kit";\n'
+    ),
+  },
   payslips: {
     manifest: manifest({
       network: { allowedHosts: ["x.test"] },
@@ -208,6 +231,16 @@ const addons = {
         // `//` inside a string or JSX text is not a comment.
         'export const C = () => <b title="http://x.test" className="text-blue-300">a // b</b>;',
         'export const D = () => <p>// b <i className="ring-blue-300" /></p>;',
+      ].join("\n"),
+    },
+  },
+  jsdoc: {
+    manifest: manifest(),
+    files: {
+      // `//` inside a JSDoc comment: the code after the comment, on the same line, is still code.
+      "src/jsdoc.tsx": [
+        '/** @see // x */ export const A = () => <div className="ring-red-500" />;',
+        '/** @see {@link http://x.test} */ export const B = () => <div className="ring-blue-300" />;',
       ].join("\n"),
     },
   },
@@ -371,7 +404,13 @@ describe("checkRules on a made-up project", () => {
   });
 
   test("an add-on whose pages cannot be read gets a warning and no route comparison", () => {
-    for (const name of ["routesopaque", "routesdynamic"]) {
+    for (const name of [
+      "routesopaque",
+      "routesdynamic",
+      "routespush",
+      "routesused",
+      "routesnone",
+    ]) {
       assert.deepEqual(of(name), [], name);
       assert.ok(
         result.warnings.some(
@@ -440,6 +479,24 @@ describe("checkRules on a made-up project", () => {
       "addons/comments/src/comments.tsx:13 text-blue-300",
       "addons/comments/src/comments.tsx:14 ring-blue-300",
     ]);
+  });
+
+  test("a JSDoc comment with `//` in it hides nothing after it, and the text keeps its length", () => {
+    const found = of("jsdoc").map((p) => `${p.line} ${p.message.match(/"([^"]+)"/)[1]}`);
+    assert.deepEqual(found.sort(), ["1 ring-red-500", "2 ring-blue-300"]);
+    const ts = createRequire(import.meta.url)(path.join(kitModules, "typescript"));
+    assert.equal(
+      blankComments(ts, "/** bg-blue-100 */ x", "x.tsx").trim(),
+      "x",
+      "the comment itself goes"
+    );
+    for (const text of [
+      '/** @see // x */ export const A = () => <div className="ring-red-500" />;',
+      "/** a */ /** b */ const x = 1; // c\n{/* d */}\n/* e */",
+      "export const C = () => <b>a // b</b>; /* tail */",
+      "",
+    ])
+      assert.equal(blankComments(ts, text, "x.tsx").length, text.length, text);
   });
 
   test("side borders, ring offsets, group-dark:, black and white, and flag emoji are found", () => {

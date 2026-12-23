@@ -33,22 +33,52 @@ const docker: Docker = (args) =>
  * process gave it before `docker run` is called (Ctrl-C reaches the docker client too, so a container can
  * exist that `docker run` never reported), and under its id the moment `docker run` answers. Cleanup
  * touches these and nothing else: never a container found by label, which could be another run's.
+ * The value is true for a name whose `docker run` has not settled: the daemon may not have made that
+ * container yet, so it stays recorded until a removal has succeeded.
  */
-const started = new Set<string>();
+const started = new Map<string, boolean>();
 
-function removeSync(id: string): void {
+const DOCKER_TIMEOUT_MS = 5_000;
+
+/**
+ * `docker rm -f` of a container that does not exist exits 0 and prints nothing; a removal prints what it
+ * was given. So the output, not the exit status, tells "removed" from "not there (yet)". A Docker that
+ * fails or hangs counts as not removed; the timeout keeps it from holding up Ctrl-C.
+ */
+function removeSync(id: string): boolean {
   try {
-    execFileSync("docker", ["rm", "-f", id], { stdio: "ignore" });
+    const out = execFileSync("docker", ["rm", "-f", id], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: DOCKER_TIMEOUT_MS,
+    });
+    return out.trim() !== "";
   } catch {
-    // Already gone, or Docker is: nothing more to do on the way out.
+    return false;
   }
 }
 
-/** Removes every container this process started and has not stopped, each once. Synchronous, for `exit`. */
-export function removeStartedContainers(rm: (id: string) => void = removeSync): void {
-  for (const id of [...started]) {
-    started.delete(id);
-    rm(id);
+const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * Removes every container this process started and has not stopped. Synchronous, for `exit` and signals.
+ * An id that `rm` does not find is forgotten (it is gone). A name whose `docker run` has not settled is
+ * asked for again for `retryForMs`, since an interrupt can come before the daemon has made the container,
+ * and if still not removed it stays recorded, so the next call (the `exit` hook) tries again. This narrows
+ * the gap, it does not close it: a daemon that takes longer than that to make the container still wins.
+ */
+export function removeStartedContainers(
+  rm: (id: string) => boolean = removeSync,
+  { retryForMs = 1_000 }: { retryForMs?: number } = {}
+): void {
+  for (const [key, notSettled] of [...started]) {
+    let removed = rm(key);
+    const until = Date.now() + retryForMs;
+    while (!removed && notSettled && Date.now() < until) {
+      sleepSync(20);
+      removed = rm(key);
+    }
+    if (removed || !notSettled) started.delete(key);
   }
 }
 
@@ -70,7 +100,7 @@ const hooked = new WeakSet<object>();
  */
 export function installCleanupHooks(
   proc: ProcessLike = process as unknown as ProcessLike,
-  rm: (id: string) => void = removeSync
+  rm: (id: string) => boolean = removeSync
 ): void {
   if (hooked.has(proc)) return;
   hooked.add(proc);
@@ -147,7 +177,7 @@ export async function startHost(
   // Outbound calls (price lookups, update checks) go to a port nothing listens on.
   const deadProxy = "http://127.0.0.1:9";
   const name = `wf-e2e-${process.pid}-${randomBytes(4).toString("hex")}`;
-  started.add(name);
+  started.set(name, true);
   let id: string;
   try {
     id = (
@@ -176,14 +206,16 @@ export async function startHost(
       ])
     ).trim();
   } catch (error) {
-    // The docker client failed, but the daemon may have made the container: remove it by its name.
+    // The docker client failed, but the daemon may have made the container: remove it by its name. The run
+    // has settled now, so the name is not kept for a later cleanup to retry.
+    started.set(name, false);
     await run(["rm", "-f", name]).catch(() => undefined);
     started.delete(name);
     throw error;
   }
   // From here the id is known; the name was only for the time before.
   started.delete(name);
-  started.add(id);
+  started.set(id, false);
 
   const stop = async () => {
     // Already removed, here or by the exit cleanup: nothing to do, and `rm` would fail.

@@ -177,7 +177,7 @@ describe("containers this process started", () => {
     const { docker, calls } = stubDocker({ port: stalls });
     void startHost({ docker, fetch: stubFetch().fetch });
     await vi.waitFor(() => expect(ran(calls)).toBe(true));
-    const rm = vi.fn();
+    const rm = vi.fn((_id: string) => true);
     removeStartedContainers(rm);
     expect(rm.mock.calls).toEqual([["cid1"]]);
     removeStartedContainers(rm);
@@ -195,9 +195,59 @@ describe("containers this process started", () => {
     await vi.waitFor(() => expect(ran(calls)).toBe(true));
     const named = calls[0]![calls[0]!.indexOf("--name") + 1]!;
     expect(named).toMatch(/^wf-e2e-\d+-[0-9a-f]{8}$/);
-    const rm = vi.fn();
+    const rm = vi.fn((_id: string) => true);
     removeStartedContainers(rm);
     expect(rm.mock.calls).toEqual([[named]]);
+  });
+
+  // `docker rm -f` of a container that is not there exits 0 and prints nothing; a removal prints the name.
+  // So "removed" is told from "not there yet" by the output, and a name whose `docker run` has not settled
+  // stays recorded until a removal has succeeded: the daemon may not have made the container yet.
+  it("a name whose container is not there yet stays recorded, and the next cleanup tries again", async () => {
+    const calls: string[][] = [];
+    const docker: Docker = (args) => {
+      calls.push(args);
+      return new Promise<string>(() => {});
+    };
+    void startHost({ docker, fetch: stubFetch().fetch });
+    await vi.waitFor(() => expect(ran(calls)).toBe(true));
+    const named = calls[0]![calls[0]!.indexOf("--name") + 1]!;
+    const notThere = vi.fn((_id: string) => false);
+    removeStartedContainers(notThere, { retryForMs: 60 });
+    expect(notThere.mock.calls.length, "tried again within the call").toBeGreaterThan(1);
+    expect(new Set(notThere.mock.calls.map((c) => c[0]))).toEqual(new Set([named]));
+    const there = vi.fn((_id: string) => true);
+    removeStartedContainers(there, { retryForMs: 60 });
+    expect(there.mock.calls, "still recorded, so removed now").toEqual([[named]]);
+    removeStartedContainers(there, { retryForMs: 60 });
+    expect(there, "and forgotten once removed").toHaveBeenCalledTimes(1);
+  });
+
+  it("a name that appears while the cleanup retries is removed in the same call", async () => {
+    const calls: string[][] = [];
+    const docker: Docker = (args) => {
+      calls.push(args);
+      return new Promise<string>(() => {});
+    };
+    void startHost({ docker, fetch: stubFetch().fetch });
+    await vi.waitFor(() => expect(ran(calls)).toBe(true));
+    let asked = 0;
+    const appearsLater = vi.fn((_id: string) => ++asked >= 3);
+    removeStartedContainers(appearsLater, { retryForMs: 1000 });
+    expect(appearsLater).toHaveBeenCalledTimes(3);
+    removeStartedContainers(appearsLater, { retryForMs: 1000 });
+    expect(appearsLater, "removed, so forgotten").toHaveBeenCalledTimes(3);
+  });
+
+  it("an id that is no longer there is forgotten, not retried", async () => {
+    const { docker, calls } = stubDocker({ port: stalls });
+    void startHost({ docker, fetch: stubFetch().fetch });
+    await vi.waitFor(() => expect(ran(calls)).toBe(true));
+    const gone = vi.fn((_id: string) => false);
+    removeStartedContainers(gone, { retryForMs: 60 });
+    expect(gone.mock.calls).toEqual([["cid1"]]);
+    removeStartedContainers(gone, { retryForMs: 60 });
+    expect(gone).toHaveBeenCalledTimes(1);
   });
 
   it("a `docker run` that fails removes what it may have made, by that name", async () => {
@@ -210,7 +260,7 @@ describe("containers this process started", () => {
     await expect(startHost({ docker, fetch: stubFetch().fetch })).rejects.toThrow(/interrupted/);
     const named = calls[0]![calls[0]!.indexOf("--name") + 1]!;
     expect(calls[1]).toEqual(["rm", "-f", named]);
-    const rm = vi.fn();
+    const rm = vi.fn((_id: string) => true);
     removeStartedContainers(rm);
     expect(rm).not.toHaveBeenCalled();
   });
@@ -222,7 +272,7 @@ describe("containers this process started", () => {
     void startHost({ docker: running.docker, fetch: stubFetch().fetch });
     await vi.waitFor(() => expect(ran(running.calls)).toBe(true));
     await host.stop();
-    const rm = vi.fn();
+    const rm = vi.fn((_id: string) => true);
     removeStartedContainers(rm);
     expect(rm.mock.calls).toEqual([["cid-running"]]);
   });
@@ -241,17 +291,17 @@ describe("containers this process started", () => {
       void startHost({ docker, fetch: stubFetch().fetch });
       await vi.waitFor(() => expect(ran(calls)).toBe(true));
       const proc = Object.assign(new EventEmitter(), { pid: 4242, kill: vi.fn() });
-      const rm = vi.fn();
+      const rm = vi.fn((_id: string) => true);
       installCleanupHooks(proc, rm);
       proc.emit(event);
       expect(rm.mock.calls, event).toEqual([["cid1"]]);
-      removeStartedContainers(vi.fn()); // the next round starts from nothing
+      removeStartedContainers(() => true); // the next round starts from nothing
     }
   });
 
   it("a signal nobody else handles is passed on, so Ctrl-C still ends the process", () => {
     const proc = Object.assign(new EventEmitter(), { pid: 4242, kill: vi.fn() });
-    installCleanupHooks(proc, vi.fn());
+    installCleanupHooks(proc, () => true);
     proc.emit("SIGINT");
     expect(proc.kill).toHaveBeenCalledWith(4242, "SIGINT");
   });
@@ -259,15 +309,15 @@ describe("containers this process started", () => {
   it("a signal another handler takes (Playwright's worker) is left to that handler", () => {
     const proc = Object.assign(new EventEmitter(), { pid: 4242, kill: vi.fn() });
     proc.on("SIGINT", () => {});
-    installCleanupHooks(proc, vi.fn());
+    installCleanupHooks(proc, () => true);
     proc.emit("SIGINT");
     expect(proc.kill).not.toHaveBeenCalled();
   });
 
   it("hooks are installed once per process", () => {
     const proc = Object.assign(new EventEmitter(), { pid: 4242, kill: vi.fn() });
-    installCleanupHooks(proc, vi.fn());
-    installCleanupHooks(proc, vi.fn());
+    installCleanupHooks(proc, () => true);
+    installCleanupHooks(proc, () => true);
     expect(proc.listenerCount("exit")).toBe(1);
     expect(proc.listenerCount("SIGINT")).toBe(1);
   });

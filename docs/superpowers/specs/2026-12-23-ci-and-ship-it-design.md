@@ -81,10 +81,13 @@ refusals to "refused". Host wording is not compared, because it differs between 
 `refused()` cannot tell a refusal from our own mistake on the real host. It rethrows a `TypeError`, which
 protects the fake side only: the real host's bridge passes none on, so a misspelt function ("Unknown addon
 host API method") or missing arguments reach the add-on as a plain `Error`, and look like a refusal.
-Therefore every scenario that expects a refusal also makes a call through the same function that must
-succeed, with no `refused()` around it (the "control"): a new type for a deposit through `saveMany`, a small
-value through `storage.set`, a declared call next to an undeclared one, a `TRANSFER_OUT`/`TRANSFER_IN` pair
-next to a `WITHDRAWAL`/`DEPOSIT` pair. If the control throws, the scenario crashes instead of passing.
+Therefore every scenario that expects a refusal also makes a call that must succeed, with no `refused()`
+around it (the "control"): a new type for a deposit through `saveMany`, a small value through `storage.set`,
+a `TRANSFER_OUT`/`TRANSFER_IN` pair next to a `WITHDRAWAL`/`DEPOSIT` pair, each through the function that
+is refused elsewhere in the scenario. If the control throws, the scenario crashes instead of passing. The
+exception is `undeclared-call`: the manifest declares no other `portfolio` function, so its control is a
+declared `activities.getAll`. That does not prove the refusal is about the permission; a misspelt
+`getHoldings` would pass too, and the type-check is what catches that.
 
 Each scenario runs in its own try/catch with a time limit (5 s), so one that throws or hangs is that
 scenario's result and the rest still run. An empty scenario list fails on both sides: it would compare nothing. On the real side all scenarios share one database and run in order: each

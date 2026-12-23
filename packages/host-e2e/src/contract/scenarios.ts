@@ -17,8 +17,10 @@ export interface Helpers {
    * "refused" when the host throws; the value otherwise. Only a `TypeError` is rethrown, as our own bug,
    * and that is a guard for the fake side alone: on the real host the bridge turns every failure into a plain
    * `Error` (a misspelt function, missing arguments, a TypeError inside the host), so it can pass for a refusal.
-   * A scenario that expects a refusal therefore also makes a call through the same function that must succeed
-   * (the "control"), with no `refused` around it: if that throws, the scenario crashes instead of passing.
+   * A scenario that expects a refusal therefore also makes a call that must succeed (the "control"), with no
+   * `refused` around it, through the same function where there is one: if that throws, the scenario crashes
+   * instead of passing. `undeclared-call` is the exception: no other `portfolio` function is declared, so its
+   * control is another category's call.
    */
   refused<T>(p: Promise<T>): Promise<T | "refused">;
 }
@@ -523,7 +525,9 @@ export const scenarios: Scenario[] = [
     expected: { getAll: "answered", getHoldings: "refused" },
     async run(ctx, h) {
       const a = await h.account();
-      // Control: a call the manifest does declare, with the same kind of argument, must be answered.
+      // Control: a call the manifest does declare, with the same kind of argument, must be answered. It is
+      // another function, so it does not prove that the refusal below is about the permission: a misspelt or
+      // renamed `getHoldings` would also look refused on the real host. The type-check catches that.
       await ctx.api.activities.getAll(a);
       const answer = await h.refused(ctx.api.portfolio.getHoldings(a));
       return { getAll: "answered", getHoldings: answer === "refused" ? "refused" : "answered" };

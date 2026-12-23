@@ -289,8 +289,8 @@ function nonTradeNote(nonTrade: Record<string, number>): string | null {
  * one-year windows to backfill card history; thereafter it fetches a single window since
  * the card watermark, an export that was asked for at the start of the sync (`refresh.requested`).
  * Both end at `refresh.requestedAt`, the instant that becomes the new watermark.
- * Rows are mapped with `cardAccountId`, and only those that actually
- * routed to the card account are returned (non-card rows are handled by the JSON path).
+ * Rows are mapped with `cardAccountId`, and only those that actually routed to the card account are
+ * returned (non-card rows are handled by the JSON path).
  * Already-imported rows are skipped via `importedRefs`; the import's own duplicate check
  * is the backstop.
  */
@@ -411,13 +411,11 @@ interface CardRefresh {
  * of the account is synced. Returns null when the card history was refreshed less than 3 hours ago.
  * The first, multi-year walk is not asked for ahead (it keeps its own order of requests).
  */
-async function startCardRefresh(
-  ctx: AddonContext,
+function startCardRefresh(
   client: Trading212Client,
-  connectionId: string,
+  cardLastSync: string | null | undefined,
   log: string[],
-): Promise<CardRefresh | null> {
-  const { cardLastSync } = await getSyncState(ctx, connectionId);
+): CardRefresh | null {
   // Card rows only exist in CSV exports, and each export takes Trading 212 15-80 s to
   // prepare under its rate limits, so recent card history is refreshed at most every few hours.
   const sinceCard = cardLastSync ? Date.now() - Date.parse(cardLastSync) : Infinity;
@@ -805,7 +803,9 @@ async function syncOne(
     const refused = new RefusedRowsStore(ctx, conn.id);
 
     if (mode === "HOLDINGS") {
-      const cardRefresh = cardAccountId ? await startCardRefresh(ctx, client, conn.id, log) : null;
+      const cardRefresh = cardAccountId
+        ? startCardRefresh(client, (await getSyncState(ctx, conn.id)).cardLastSync, log)
+        : null;
       const res = await syncHoldings(ctx, client, conn, accountId, resolver, onProgress, log, base);
       const out: SyncResult = { ...res, finishedAt: new Date().toISOString() };
       if (cardAccountId) {
@@ -839,10 +839,10 @@ async function syncOne(
       // Fixed rates set off a recalculation: the check against Trading 212 has to wait for it.
       if (fixed > 0) importer.lastWriteAt = Date.now();
     }
-    const { lastSync: since, backfillCheckpoint, backfillStartedAt } = await getSyncState(ctx, conn.id);
+    const { lastSync: since, backfillCheckpoint, backfillStartedAt, cardLastSync } = await getSyncState(ctx, conn.id);
     // An incremental sync asks for its card export now, so Trading 212 makes it while the rest is synced.
     // (After `healLedger`, which can turn the sync into a full backfill: that one reads its card rows inline.)
-    const cardRefresh = cardAccountId && since !== null ? await startCardRefresh(ctx, client, conn.id, log) : null;
+    const cardRefresh = cardAccountId && since !== null ? startCardRefresh(client, cardLastSync, log) : null;
     const syncStartedAt = new Date().toISOString();
     const importedRefs = await getImportedRefs(ctx, conn.id);
 

@@ -97,18 +97,17 @@ retried. A first sync over a long history can therefore take a while. Timeouts: 
 endpoints, 60 s for export endpoints and the CSV download. The limits are **per account**, not per API
 key: two connections for the same Trading 212 account share them (and its card account).
 
-**Waiting for an export.** `startExport` POSTs without waiting for the report and returns the report
-id with the moment Trading 212 answered (`acceptedAt`); it attaches a no-op `catch` to the promise,
-so a request nobody collects is not an unhandled rejection. `runExport` (`opts.requested`) checks
-whether the report is finished at the later of 20 s after `acceptedAt` and the moment the list limit
-resets, then each time the last list answer's `x-ratelimit-reset` says the limit resets, plus 1.5 s,
-and never more than 65 s apart (65 s also when there is no usable header: the answer's `Retry-After`
-and reset headers are read by the kit's `retryDelayMs`, as for a `429`). A check any sooner is
-refused by Trading 212, so there is never more than one a minute. The 10 minutes it waits start when
-collecting starts, not at the request, and there is always at least one check. A request that was lost on the
-connection (not answered with an `HttpError`) is made again for the same window at collection.
-The first multi-year backfill (the TRANSACTIONS backfill and the first card walk) keeps its order of
-requests, including the reuse of finished and in-flight reports; only the moment of its checks changed.
+**Waiting for an export.** `startExport` POSTs without waiting for the report and returns its id with the
+moment Trading 212 answered (`acceptedAt`); a no-op `catch` on the promise keeps a request nobody collects
+from being an unhandled rejection. `runExport` (`opts.requested`) first checks at the later of 20 s after
+`acceptedAt` and the moment the list limit resets, then each time the last list answer's `x-ratelimit-reset`
+says it resets, plus 1.5 s, never more than 65 s apart (also the wait when there is no usable header; the kit's
+`retryDelayMs` reads the headers, as for a `429`). Trading 212 refuses a sooner check, so there is never more
+than one a minute. The 10 minutes it waits start when collecting starts, not at the request, and there is
+always at least one check. A request lost on the connection (not answered with an `HttpError`) is made again
+for the same window at collection. The first multi-year backfill (the TRANSACTIONS backfill and the first card
+walk) keeps its order of requests, including the reuse of finished and in-flight reports; only the moment of
+its checks changed.
 
 **The 2 MB response cap and export window splitting.** A one-year CSV for an active trader can
 exceed 2 MB. `Trading212Client.runExport` catches the host's "too large" error, **splits the

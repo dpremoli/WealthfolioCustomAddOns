@@ -3,7 +3,7 @@
 // enforces. Every problem names the document and its heading, not a quote of the rule, which may be
 // reworded, and says what to change.
 //
-//   node tooling/check-rules.mjs      (CI=true: a missing dist/addon.js is a problem, not a warning)
+//   node tooling/check-rules.mjs      (CI=true: a missing bundle, addon.tsx or SDK version is a problem)
 //
 // Run it after `pnpm bundle`. It is not part of `test:tooling`, which runs before the bundles exist
 // and would pay for the TypeScript program twice.
@@ -94,26 +94,39 @@ export async function checkRules(
   });
   const problem = (file, doc, message, line) =>
     problems.push({ file: rel(real, file), line, doc, message });
+  // An input that is missing: a warning, but a problem in CI, which has built everything. Routes written
+  // in a way this cannot read stay a warning in CI too.
+  const unchecked = (file, doc, message) =>
+    requireBundles ? problem(file, doc, message) : warnings.push(message);
 
   // --- manifest: sdkVersion, minWealthfolioVersion, Payslips -------------------------------------
   const catalog = /^\s*"?@wealthfolio\/addon-sdk"?:\s*["']?[\^~]?(\d+\.\d+\.\d+)/m.exec(
     readFileSync(path.join(real, "pnpm-workspace.yaml"), "utf8")
   )?.[1];
   if (!catalog)
-    warnings.push(
-      "pnpm-workspace.yaml: no @wealthfolio/addon-sdk entry in the catalog; sdkVersion not checked"
+    unchecked(
+      path.join(real, "pnpm-workspace.yaml"),
+      DOC.sdk,
+      "pnpm-workspace.yaml: no @wealthfolio/addon-sdk entry in the catalog; sdkVersion and minWealthfolioVersion not checked"
     );
   for (const a of addons) {
-    for (const field of ["sdkVersion", "minWealthfolioVersion"]) {
-      if (catalog && a.manifest[field] !== catalog) {
-        problem(
-          a.manifestFile,
-          DOC.sdk,
-          `${field} is "${a.manifest[field]}" but the pnpm catalog pins @wealthfolio/addon-sdk at ^${catalog}. ` +
-            `Set ${field} to "${catalog}" in manifest.json, or move the catalog entry in pnpm-workspace.yaml if that is the change.`
-        );
-      }
-    }
+    const { sdkVersion, minWealthfolioVersion: min } = a.manifest;
+    const move = "or move the catalog entry in pnpm-workspace.yaml if that is the change";
+    if (catalog && sdkVersion !== catalog)
+      problem(
+        a.manifestFile,
+        DOC.sdk,
+        `sdkVersion is "${sdkVersion}" but the pnpm catalog pins @wealthfolio/addon-sdk at ^${catalog}. ` +
+          `Set sdkVersion to "${catalog}" in manifest.json, ${move}.`
+      );
+    // A host newer than the SDK is fine; one older than it lacks what the SDK calls.
+    if (catalog && !(min && compareVersions(min, catalog) >= 0))
+      problem(
+        a.manifestFile,
+        DOC.sdk,
+        `minWealthfolioVersion is "${min ?? ""}", lower than the ^${catalog} the pnpm catalog pins @wealthfolio/addon-sdk at, ` +
+          `which needs a host at least that new. Set it to "${catalog}" or higher in manifest.json, ${move}.`
+      );
     if (a.name === "payslips") {
       if (a.manifest.network) {
         problem(
@@ -138,9 +151,11 @@ export async function checkRules(
   for (const a of addons) {
     const bundle = path.join(a.dir, "dist/addon.js");
     if (!existsSync(bundle)) {
-      const text = `${rel(real, bundle)} does not exist, so hostDependencies cannot be checked. Run pnpm bundle first.`;
-      if (requireBundles) problem(bundle, DOC.hostDeps, text);
-      else warnings.push(text);
+      unchecked(
+        bundle,
+        DOC.hostDeps,
+        `${rel(real, bundle)} does not exist, so hostDependencies cannot be checked. Run pnpm bundle first.`
+      );
       continue;
     }
     const declared = new Set(Object.keys(a.manifest.hostDependencies ?? {}));
@@ -163,10 +178,9 @@ export async function checkRules(
   const unusedPaper = new Set(paperPages);
   for (const file of componentFiles(real)) {
     const paper = paperPages.includes(rel(real, file));
-    const lines = readFileSync(file, "utf8").split("\n");
+    const lines = blankComments(ts, readFileSync(file, "utf8"), file).split("\n");
     lines.forEach((text, i) => {
-      if (/^\s*(\/\/|\/\*|\*|\{\/\*)/.test(text)) return; // a comment is not rendered
-      const dark = [...text.matchAll(/(?<![\w-])dark:[^\s"'`}]+/g)];
+      const dark = [...text.matchAll(DARK)];
       for (const m of dark) {
         problem(
           file,
@@ -177,7 +191,7 @@ export async function checkRules(
       }
       for (const m of text.matchAll(PALETTE)) {
         if (dark.some((d) => m.index >= d.index && m.index < d.index + d[0].length)) continue;
-        if (COVERED_BY_CHECK_CLASSES.test(m[0])) continue;
+        if (COVERED_BY_HOST_CLASSES.test(m[0])) continue;
         if (paper) {
           unusedPaper.delete(rel(real, file));
           continue;
@@ -193,7 +207,7 @@ export async function checkRules(
         problem(
           file,
           DOC.emoji,
-          `"${m}" is an emoji. Use a Phosphor icon from @wealthfolio/ui (duotone for objects and status, bold for actions), or words.`,
+          `"${m}" is an emoji. Use a Phosphor icon from @wealthfolio/ui, as DESIGN.md describes, or words.`,
           i + 1
         );
       }
@@ -204,14 +218,16 @@ export async function checkRules(
     problem(
       path.join(real, "tooling/check-rules.mjs"),
       DOC.theme,
-      `${file} is listed in PAPER_PAGES but uses no palette class (or is gone). Remove it from PAPER_PAGES.`
+      `Delete "${file}" from PAPER_PAGES in tooling/check-rules.mjs: it uses no palette class any more (or the file is gone).`
     );
   }
 
   // --- permissions and routes: one TypeScript program over every add-on -------------------------------
   const withEntry = addons.filter((a) => existsSync(a.entry));
   for (const a of addons.filter((x) => !withEntry.includes(x)))
-    warnings.push(
+    unchecked(
+      a.entry,
+      DOC.permissions,
       `${rel(real, a.entry)} does not exist; its permissions and routes were not checked`
     );
   if (withEntry.length === 0) return { problems, warnings };
@@ -285,16 +301,35 @@ export async function checkRules(
       if (seen.has(statement)) return;
       seen.add(statement);
       const walk = (n) => {
-        // `auth: { type, secretKey }` on a network request makes the host read a secret (`secrets.use`).
-        if (ts.isPropertyAssignment(n) && ts.isIdentifier(n.name) && n.name.text === "auth") {
-          const t = checker.getTypeAtLocation(n.initializer);
+        // `auth: { type, secretKey }` on a network request makes the host read a secret (`secrets.use`),
+        // whether it is written out, shorthand (`{ url, auth }`) or `cond ? { … } : undefined`.
+        if (
+          (ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n)) &&
+          n.name.text === "auth"
+        ) {
+          const t = checker.getNonNullableType(
+            checker.getTypeAtLocation(ts.isPropertyAssignment(n) ? n.initializer : n.name)
+          );
           if (t.getProperty("secretKey") && t.getProperty("type"))
             note("secrets.use", n, "a request with auth.secretKey");
         }
-        if (ts.isIdentifier(n) && interesting.has(n.text)) {
+        // A member can be named by an identifier or by `obj["name"]`.
+        const name =
+          ts.isIdentifier(n) ||
+          (ts.isStringLiteralLike(n) &&
+            ts.isElementAccessExpression(n.parent) &&
+            n.parent.argumentExpression === n);
+        if (name && interesting.has(n.text)) {
           let symbol = ts.isShorthandPropertyAssignment(n.parent)
             ? checker.getShorthandAssignmentValueSymbol(n.parent)
             : checker.getSymbolAtLocation(n);
+          // `const { getHoldings } = ctx.api.portfolio` names a new variable; the SDK member is on the
+          // type being taken apart.
+          const el = n.parent;
+          if (ts.isBindingElement(el) && el.name === n && !el.propertyName) {
+            const taken = checker.getNonNullableType(checker.getTypeAtLocation(el.parent));
+            symbol = taken.getProperty(n.text) ?? symbol;
+          }
           if (symbol && symbol.flags & ts.SymbolFlags.Alias)
             symbol = checker.getAliasedSymbol(symbol);
           for (const d of symbol?.declarations ?? []) {
@@ -371,12 +406,25 @@ export async function checkRules(
   }
 
   // --- routes: contributes.routes against registerPages ---------------------------------------------
-  const literal = (e) => {
-    const t = checker.getTypeAtLocation(e);
-    return t.isStringLiteral() ? t.value : undefined;
+  // The string a property of an object literal holds, if it is a literal type (a `const` counts).
+  const literal = (p) => {
+    const t = ts.isShorthandPropertyAssignment(p)
+      ? checker.getTypeOfSymbolAtLocation(checker.getShorthandAssignmentValueSymbol(p), p)
+      : ts.isPropertyAssignment(p) && checker.getTypeAtLocation(p.initializer);
+    return t?.isStringLiteral() ? t.value : undefined;
+  };
+  // `pages` in `registerPages(ctx, id, pages)` -> the array literal in `const pages = [...]`.
+  const arrayOf = (e) => {
+    const d = ts.isIdentifier(e) ? checker.getSymbolAtLocation(e)?.valueDeclaration : undefined;
+    return d && ts.isVariableDeclaration(d) && d.initializer ? d.initializer : e;
   };
   for (const a of withEntry) {
-    const pages = new Map(); // id -> { path, at }
+    const pages = new Map(); // id -> { path, node }
+    let unreadable = false;
+    const skip = (n, why) => {
+      unreadable = true;
+      warnings.push(`${where(n)}: ${why}, so the routes of ${a.name} were not checked`);
+    };
     for (const sf of program
       .getSourceFiles()
       .filter(
@@ -391,30 +439,23 @@ export async function checkRules(
           ts.isIdentifier(n.expression) &&
           n.expression.text === "registerPages"
         ) {
-          const list = n.arguments[2];
+          const list = n.arguments[2] && arrayOf(n.arguments[2]);
           if (!list || !ts.isArrayLiteralExpression(list))
-            warnings.push(
-              `${where(n)}: registerPages is not given an array literal, so its route ids were not checked`
-            );
-          else {
-            for (const el of list.elements) {
-              const prop = (name) =>
-                el.properties?.find((p) => ts.isPropertyAssignment(p) && p.name.getText() === name)
-                  ?.initializer;
-              const id = prop("id") && literal(prop("id"));
-              const pagePath = prop("path") ? literal(prop("path")) : "";
-              if (id === undefined || pagePath === undefined)
-                warnings.push(
-                  `${where(el)}: a registerPages route id or path is not a string literal, so it was not checked`
-                );
-              else pages.set(id, { path: pagePath, node: el });
-            }
+            skip(n, "registerPages is not given an array literal");
+          for (const el of list?.elements ?? []) {
+            const prop = (name) => el.properties?.find((x) => x.name?.text === name);
+            const id = prop("id") && literal(prop("id"));
+            const pagePath = prop("path") ? literal(prop("path")) : "";
+            if (id === undefined || pagePath === undefined)
+              skip(el, "a registerPages route id or path is not a string literal");
+            else pages.set(id, { path: pagePath, node: el });
           }
         }
         ts.forEachChild(n, find);
       };
       find(sf);
     }
+    if (unreadable) continue;
     const routes = new Map((a.manifest.contributes?.routes ?? []).map((r) => [r.id, r.path ?? ""]));
     for (const [id, manifestPath] of routes) {
       const page = pages.get(id);
@@ -446,13 +487,54 @@ export async function checkRules(
   return { problems, warnings };
 }
 
-// The utilities that take a colour, for every Tailwind palette name with a shade number.
-const PALETTE =
-  /(?<![\w-])(?:accent|bg|border|caret|decoration|divide|fill|from|outline|placeholder|ring|shadow|stroke|text|to|via)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}(?:\/\d+)?/g;
-// check-classes.mjs already reports these (its RULES); not repeated here.
-const COVERED_BY_CHECK_CLASSES = /^(?:text|bg|border)-(?:green|amber|red|yellow|emerald|orange)-/;
-// Extended_Pictographic also holds ©, ®, ™ and the arrows, which are ordinary typography.
-const EMOJI = /(?![©®™\u2190-\u21FF])\p{Extended_Pictographic}/gu;
+// The utilities that take a colour (`border` and `ring` with a side or `-offset`), for every Tailwind
+// palette name with a shade number, and for black and white.
+const COLORS =
+  "(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\\d{2,3}|black|white";
+const PALETTE = new RegExp(
+  `(?<![\\w-])(?:accent|bg|border(?:-[xytblrse])?|caret|decoration|divide|fill|from|outline|placeholder|ring(?:-offset)?|shadow|stroke|text|to|via)-(?:${COLORS})(?:/\\d+)?(?![\\w-])`,
+  "g"
+);
+const DARK = /(?<![\w-])(?:group-|peer-)?dark:[^\s"'`}]+/g;
+// The host-classes check already reports these; not repeated here.
+const COVERED_BY_HOST_CLASSES = /^(?:text|bg|border)-(?:green|amber|red|yellow|emerald|orange)-/;
+// A flag is two regional indicators. Extended_Pictographic also holds ©, ®, ™ and the arrows, which
+// are ordinary typography.
+const EMOJI = /\p{Regional_Indicator}{2}|(?![©®™\u2190-\u21FF])\p{Extended_Pictographic}/gu;
+
+/** 3.11.0 vs 3.9.2: negative, zero or positive. */
+function compareVersions(a, b) {
+  const [x, y] = [a, b].map((v) => v.split(".").map((n) => Number.parseInt(n, 10) || 0));
+  return x.reduce((d, n, i) => d || n - (y[i] ?? 0), 0);
+}
+
+/**
+ * `text` with every comment replaced by spaces (newlines kept, so line numbers hold). The parser says
+ * what is a comment: `//` in a string or in JSX text is not one, and `{/* … *\/}` is.
+ */
+function blankComments(ts, text, file) {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const spans = new Map(); // start -> end
+  const walk = (n) => {
+    if (n.kind === ts.SyntaxKind.JsxText) return;
+    // A SyntaxList starts where its first child does, which may be JSX text; its children are walked.
+    if (n.kind !== ts.SyntaxKind.SyntaxList)
+      for (const c of [
+        ...(ts.getLeadingCommentRanges(text, n.pos) ?? []),
+        ...(ts.getTrailingCommentRanges(text, n.pos) ?? []),
+      ])
+        spans.set(c.pos, c.end);
+    n.getChildren(sf).forEach(walk);
+  };
+  walk(sf);
+  let out = "";
+  let at = 0;
+  for (const [start, end] of [...spans].sort((x, y) => x[0] - y[0])) {
+    out += text.slice(at, start) + text.slice(start, end).replace(/[^\n]/g, " ");
+    at = end;
+  }
+  return out + text.slice(at);
+}
 
 /** Every component file: `.tsx` in `src` of each add-on and package, tests excluded. */
 function componentFiles(root) {

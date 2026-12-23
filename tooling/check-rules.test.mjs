@@ -101,6 +101,66 @@ const addons = {
       'import { registerPages } from "@wf-addons/kit";\n'
     ),
   },
+  // Permission calls the symbol lookup used to miss: the symbol of a destructured name is the local
+  // variable, and a string-literal key has no identifier.
+  bindplain: {
+    manifest: manifest(),
+    src: enable('const { getHoldings } = ctx.api.portfolio;\nvoid getHoldings("a");'),
+  },
+  bindrename: {
+    manifest: manifest(),
+    src: enable('const { getHoldings: holdings } = ctx.api.portfolio;\nvoid holdings("a");'),
+  },
+  bindnested: {
+    manifest: manifest(),
+    src: enable('const { api: { portfolio: { getHoldings } } } = ctx;\nvoid getHoldings("a");'),
+  },
+  elemaccess: {
+    manifest: manifest(),
+    src: enable('void ctx.api.portfolio["getHoldings"]("a");'),
+  },
+  authshort: {
+    manifest: manifest({ permissions: [perm("network", "request")] }),
+    src: enable(
+      'const auth = { type: "bearer" as const, secretKey: "k" };\nvoid ctx.api.network.request({ url: "https://x.test", auth });'
+    ),
+  },
+  authoptional: {
+    manifest: manifest({ permissions: [perm("network", "request")] }),
+    src: enable(
+      'const signedIn = ctx.api.logger !== undefined;\nvoid ctx.api.network.request({ url: "https://x.test", auth: signedIn ? { type: "bearer" as const, secretKey: "k" } : undefined });'
+    ),
+  },
+  // Pages in a const, and `{ id, path }` shorthand: read, and compared.
+  routesconst: {
+    manifest: manifest({ contributes: { routes: [{ id: "a" }, { id: "b", path: "settings" }] } }),
+    src: enable(
+      'const pages = [{ id: "a", component: 1 }, { id: "b", path: "setting", component: 1 }];\nregisterPages(ctx, "x-addon", pages);',
+      'import { registerPages } from "@wf-addons/kit";\n'
+    ),
+  },
+  routesshort: {
+    manifest: manifest({ contributes: { routes: [{ id: "a", path: "settings" }, { id: "b" }] } }),
+    src: enable(
+      'const id = "a";\nconst path = "settings";\nregisterPages(ctx, "x-addon", [{ id, path, component: 1 }]);',
+      'import { registerPages } from "@wf-addons/kit";\n'
+    ),
+  },
+  // Anything unreadable: a warning, and no comparison for this add-on.
+  routesopaque: {
+    manifest: manifest({ contributes: { routes: [{ id: "a" }, { id: "z" }] } }),
+    src: enable(
+      'const build = () => [{ id: "a", component: 1 }];\nregisterPages(ctx, "x-addon", build());',
+      'import { registerPages } from "@wf-addons/kit";\n'
+    ),
+  },
+  routesdynamic: {
+    manifest: manifest({ contributes: { routes: [{ id: "a" }, { id: "z" }] } }),
+    src: enable(
+      'registerPages(ctx, "x-addon", [{ id: "a", component: 1 }, { id: String(Date.now()), component: 1 }]);',
+      'import { registerPages } from "@wf-addons/kit";\n'
+    ),
+  },
   payslips: {
     manifest: manifest({
       network: { allowedHosts: ["x.test"] },
@@ -109,6 +169,8 @@ const addons = {
     src: enable("void 0;"),
   },
   oldsdk: { manifest: manifest({ sdkVersion: "3.10.0" }), src: enable("void 0;") },
+  oldmin: { manifest: manifest({ minWealthfolioVersion: "3.10.0" }), src: enable("void 0;") },
+  newmin: { manifest: manifest({ minWealthfolioVersion: "3.12.0" }), src: enable("void 0;") },
   hostdep: {
     manifest: manifest({ hostDependencies: { ...HOST, "@wealthfolio/ui": "^3.11.0" } }),
     dist: DIST("react", "recharts", "@wealthfolio/ui/chart", "./x.js"),
@@ -120,10 +182,45 @@ const addons = {
         "export const A = () => <div className={`dark:bg-card ${'bg-blue-100'}`} />;",
         'export const B = () => <div className="from-green-500/5 ring-red-500" />;',
         "export const C = () => <span>{'\u{1F4B0}'}</span>;",
-        // Not hits: theme tokens, a class RULES in check-classes.mjs already reports, a copyright
+        // Not hits: theme tokens, a class the host-classes check already reports, a copyright
         // sign, an arrow, and the same words in a comment.
         'export const D = () => <p className="bg-card text-red-500">\u00A9 \u2197</p>;',
         "// dark:bg-card, bg-blue-100 and \u{1F4B0} in a comment are not rendered",
+      ].join("\n"),
+    },
+  },
+  comments: {
+    manifest: manifest(),
+    files: {
+      "src/comments.tsx": [
+        'export const A = () => <div className="bg-card" />; // was bg-blue-100',
+        "/*",
+        " * inner line: dark:bg-card, bg-blue-100",
+        " */",
+        "export const B = () => (",
+        "  <div>",
+        "    {/*",
+        "      bg-blue-100 and \u{1F4B0} in a JSX comment",
+        "    */}",
+        '    <i className="ring-red-500" /> {/* bg-blue-100 */}',
+        "  </div>",
+        ");",
+        // `//` inside a string or JSX text is not a comment.
+        'export const C = () => <b title="http://x.test" className="text-blue-300">a // b</b>;',
+        'export const D = () => <p>// b <i className="ring-blue-300" /></p>;',
+      ].join("\n"),
+    },
+  },
+  classes: {
+    manifest: manifest(),
+    files: {
+      "src/classes.tsx": [
+        'export const A = () => <div className="border-l-blue-500 border-t-red-500" />;',
+        'export const B = () => <div className="ring-offset-blue-500 group-dark:bg-card" />;',
+        'export const C = () => <div className="bg-black text-white/80" />;',
+        "export const D = () => <span>{'\u{1F1E9}\u{1F1EA}'}</span>;",
+        // Not hits: sizes, theme tokens, and a longer word.
+        'export const E = () => <div className="border-l-4 ring-offset-2 ring-offset-background border-l-primary bg-whitespace" />;',
       ].join("\n"),
     },
   },
@@ -145,9 +242,10 @@ function write(file, text) {
   writeFileSync(file, text);
 }
 
-function makeProject() {
+// `src: null` leaves an add-on without src/addon.tsx.
+function makeProject(specs = addons, workspace = catalog("^3.11.0")) {
   const root = mkdtempSync(path.join(tmpdir(), "check-rules-"));
-  write(path.join(root, "pnpm-workspace.yaml"), catalog("^3.11.0"));
+  write(path.join(root, "pnpm-workspace.yaml"), workspace);
   copyFileSync(path.join(repo, "tsconfig.base.json"), path.join(root, "tsconfig.base.json"));
   const kit = path.join(root, "packages/addon-kit");
   write(
@@ -156,14 +254,14 @@ function makeProject() {
   );
   write(path.join(kit, "src/index.ts"), KIT);
   symlinkSync(kitModules, path.join(kit, "node_modules"));
-  for (const [name, a] of Object.entries(addons)) {
+  for (const [name, a] of Object.entries(specs)) {
     const dir = path.join(root, "addons", name);
     write(path.join(dir, "manifest.json"), JSON.stringify(a.manifest));
     write(
       path.join(dir, "tsconfig.json"),
       '{ "extends": "../../tsconfig.base.json", "include": ["src"] }'
     );
-    write(path.join(dir, "src/addon.tsx"), a.src ?? enable("void 0;"));
+    if (a.src !== null) write(path.join(dir, "src/addon.tsx"), a.src ?? enable("void 0;"));
     for (const [f, text] of Object.entries(a.files ?? {})) write(path.join(dir, f), text);
     if (a.dist !== null) write(path.join(dir, "dist/addon.js"), a.dist ?? DIST("react"));
     mkdirSync(path.join(dir, "node_modules/@wealthfolio"), { recursive: true });
@@ -231,6 +329,19 @@ describe("checkRules on a made-up project", () => {
     assert.doesNotMatch(text, /network\.request/);
   });
 
+  test("a call through a destructured name, a nested pattern or a string key is found", () => {
+    for (const name of ["bindplain", "bindrename", "bindnested", "elemaccess"]) {
+      assert.equal(of(name).length, 1, name);
+      assert.match(of(name)[0].message, /portfolio\.getHoldings/, name);
+    }
+  });
+
+  test("auth passed as shorthand, or as a value that may be undefined, counts as secrets.use", () => {
+    for (const name of ["authshort", "authoptional"]) {
+      assert.match(messages(name).join("\n"), /secrets\.use/, name);
+    }
+  });
+
   test("an exception is honoured, and one that is no longer needed is a problem", () => {
     assert.deepEqual(of("excepted"), []);
     const [p, ...rest] = result.problems.filter(
@@ -250,11 +361,42 @@ describe("checkRules on a made-up project", () => {
     assert.match(of("routes")[0].doc, /^CLAUDE\.md, "/);
   });
 
+  test("pages in a const and shorthand `{ id, path }` are read and compared", () => {
+    const [p, ...rest] = of("routesconst");
+    assert.equal(rest.length, 0);
+    assert.match(p.message, /"b".*"settings".*"setting"/s);
+    const [q, ...more] = of("routesshort");
+    assert.equal(more.length, 0, "a and its path match; only b is missing");
+    assert.match(q.message, /"b".*not registered/s);
+  });
+
+  test("an add-on whose pages cannot be read gets a warning and no route comparison", () => {
+    for (const name of ["routesopaque", "routesdynamic"]) {
+      assert.deepEqual(of(name), [], name);
+      assert.ok(
+        result.warnings.some(
+          (w) => w.includes(`addons/${name}/`) && /not checked|not given/.test(w)
+        ),
+        name
+      );
+    }
+  });
+
   test("Payslips with network or secrets is found, citing its spec", () => {
     const p = of("payslips");
     assert.equal(p.length, 2, "the manifest's network block and its network permission");
     assert.ok(p.every((x) => /payslips-addon-design\.md, "Hard constraints"/.test(x.doc)));
     assert.match(p.map((x) => x.message).join("\n"), /remove/i);
+  });
+
+  test("minWealthfolioVersion below the SDK version is found; a higher one is fine", () => {
+    const [p, ...rest] = of("oldmin");
+    assert.equal(rest.length, 0);
+    assert.match(p.message, /minWealthfolioVersion/);
+    assert.match(p.message, /lower/);
+    assert.match(p.message, /3\.10\.0/);
+    assert.match(p.message, /"3\.11\.0" or higher/);
+    assert.deepEqual(of("newmin"), []);
   });
 
   test("sdkVersion that differs from the pnpm catalog is found", () => {
@@ -277,7 +419,7 @@ describe("checkRules on a made-up project", () => {
     assert.match(p.message, /hostDependencies/);
   });
 
-  test("dark: and numbered palette classes are found; theme tokens, check-classes' own hits and prose are not", () => {
+  test("dark: and numbered palette classes are found; theme tokens, the host-classes check's own hits and prose are not", () => {
     const found = of("ui").map((p) => `${p.file}:${p.line} ${p.message.match(/"([^"]+)"/)[1]}`);
     assert.deepEqual(found.sort(), [
       "addons/ui/src/components.tsx:1 bg-blue-100",
@@ -289,6 +431,36 @@ describe("checkRules on a made-up project", () => {
     assert.ok(of("ui").every((p) => /^DESIGN\.md, "/.test(p.doc)));
   });
 
+  test("a comment is blanked out whole: a trailing one, and the inner lines of block and JSX comments", () => {
+    const found = of("comments").map(
+      (p) => `${p.file}:${p.line} ${p.message.match(/"([^"]+)"/)[1]}`
+    );
+    assert.deepEqual(found.sort(), [
+      "addons/comments/src/comments.tsx:10 ring-red-500",
+      "addons/comments/src/comments.tsx:13 text-blue-300",
+      "addons/comments/src/comments.tsx:14 ring-blue-300",
+    ]);
+  });
+
+  test("side borders, ring offsets, group-dark:, black and white, and flag emoji are found", () => {
+    const found = of("classes").map((p) => `${p.line} ${p.message.match(/"([^"]+)"/)[1]}`);
+    assert.deepEqual(found.sort(), [
+      "1 border-l-blue-500",
+      "1 border-t-red-500",
+      "2 group-dark:bg-card",
+      "2 ring-offset-blue-500",
+      "3 bg-black",
+      "3 text-white/80",
+      "4 \u{1F1E9}\u{1F1EA}",
+    ]);
+  });
+
+  test("the emoji message points at DESIGN.md for icons and leaves the weight rule there", () => {
+    const [p] = of("ui").filter((x) => /emoji/.test(x.message));
+    assert.match(p.message, /DESIGN\.md/);
+    assert.doesNotMatch(p.message, /duotone|bold/i);
+  });
+
   test("a palette class on the listed white-paper page is allowed; a listing that is no longer needed is a problem", () => {
     assert.deepEqual(
       of("paper").filter((p) => p.file.endsWith("paper.tsx")),
@@ -298,8 +470,10 @@ describe("checkRules on a made-up project", () => {
       (x) => x.file === "tooling/check-rules.mjs" && /PAPER_PAGES/.test(x.message)
     );
     assert.equal(rest.length, 0);
-    assert.match(p.message, /plain\.tsx/);
-    assert.match(p.message, /remove/i);
+    assert.match(
+      p.message,
+      /Delete "addons\/paper\/src\/plain\.tsx" from PAPER_PAGES in tooling\/check-rules\.mjs/
+    );
   });
 
   test("a missing bundle is a warning, and a problem when bundles are required", () => {
@@ -313,6 +487,28 @@ describe("checkRules on a made-up project", () => {
     assert.equal(rest.length, 0);
     assert.equal(p.file, "addons/nobundle/dist/addon.js");
     assert.match(p.message, /pnpm bundle/);
+    assert.ok(!strict.warnings.some((w) => /pnpm bundle/.test(w)));
+  });
+});
+
+describe("checkRules when bundles are required (CI)", () => {
+  // No add-on has a src/addon.tsx, and the catalog has no SDK entry.
+  const bare = { noentry: { manifest: manifest(), src: null } };
+  let root;
+  before(() => {
+    root = makeProject(bare, 'packages:\n  - "addons/*"\n\ncatalog:\n  react: ^19.2.4\n');
+  });
+  after(() => rmSync(root, { recursive: true, force: true }));
+
+  test("an unreadable SDK catalog entry and a missing addon.tsx are warnings, and problems in CI", async () => {
+    const lax = await checkRules(root, { requireBundles: false, paperPages: [] });
+    assert.deepEqual(lax.problems, []);
+    assert.equal(lax.warnings.length, 2);
+    const strict = await checkRules(root, { requireBundles: true, paperPages: [] });
     assert.deepEqual(strict.warnings, []);
+    assert.deepEqual(strict.problems.map((p) => p.file).sort(), [
+      "addons/noentry/src/addon.tsx",
+      "pnpm-workspace.yaml",
+    ]);
   });
 });

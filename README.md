@@ -59,6 +59,10 @@ Download the add-on's zip from [Releases](https://github.com/dpremoli/Wealthfoli
 Wealthfolio: **Settings → Add-ons → Install from file**. Approve the permissions and,
 for Monzo and Trading 212, the network hosts the add-on declares.
 
+To install a new release into a Wealthfolio running in Docker without the UI, run `pnpm install:live --container <name>`
+(`--dry-run` first to see what it would do). It installs each add-on of this repo that is already there and has a newer
+release, backs up the database and the old add-on folders, and needs no restart; see `tooling/install-live.mjs`.
+
 ## Release
 
 Releases are automatic and driven by each add-on's version:

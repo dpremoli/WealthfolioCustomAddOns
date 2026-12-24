@@ -40,7 +40,7 @@ import { CARD_FUNDING_COMMENT } from "./card-funding";
 const SIDES_KEY = "t212_cash_isa_bankref_sides";
 /** {@link UnmatchedMove}[]: what the last run could not match, for the settings page. */
 const UNMATCHED_KEY = "t212_cash_isa_bankref_unmatched";
-/** One storage value is capped at ~244 KB; an entry takes about 110 bytes. */
+/** One storage value is capped at ~244 KB; an entry takes about 165 bytes. */
 const SIDES_CAP = 1000;
 const UNMATCHED_CAP = 50;
 /** Shortest and longest reference accepted (Trading 212 references are 8 digits). */

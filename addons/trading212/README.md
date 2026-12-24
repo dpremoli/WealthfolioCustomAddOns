@@ -326,6 +326,19 @@ The added side assumes the whole payment reached the Cash ISA, and the export ha
   the money went to Invest, say): the added row is removed, the bank row goes back to what it was,
   and the payment is listed on the Cash ISA's row in Settings so you can check it.
 
+**If the money went to Invest or your Stocks ISA instead** (your yearly ISA allowance is used up, say,
+so it landed in Invest), the payment is linked to that account's deposit, and any Cash ISA row added
+for it is removed. This happens when that account is synced, or within an hour while Wealthfolio is
+open. If a Cash ISA row was already added, the add-on first waits until the bank account the payment
+came from has a row dated after the deposit: until then, the deposit could belong to another payment
+that has not synced yet. Money coming
+back from those accounts works the same way. The account must be connected in **Transactions** mode:
+Holdings mode has no deposit rows.
+
+This is a guess: the same amount, within 3 days, that nothing else explains. If it picks the wrong
+one, the Cash ISA can be short by that amount until its next CSV adds the real deposit, and the wrong
+link stays, so unlink it in Wealthfolio's Activities.
+
 Wealthfolio deletes **both** halves of a linked transfer when you delete one. To remove only the Cash
 ISA's side, unlink the pair first; the add-on does not add that side again. (Importing a CSV that has
 the move does link it again.)
@@ -370,6 +383,14 @@ never a separate fee.
 - Requests can only reach the hosts declared in the manifest, over HTTPS.
 
 ---
+
+## Upgrading to 2.8.6
+
+- **A bank payment to the Cash ISA that landed in Invest or your Stocks ISA is no longer counted twice.**
+  It is linked to the deposit there, and the Cash ISA row added for it is removed. Doubles you already
+  have are repaired too, usually within an hour while Wealthfolio is open. The account must be in
+  Transactions mode, and your bank account needs a row dated after the deposit; see
+  [Cash ISA (CSV import)](#cash-isa-csv-import). Nothing to do when you update.
 
 ## Upgrading to 2.8.5
 

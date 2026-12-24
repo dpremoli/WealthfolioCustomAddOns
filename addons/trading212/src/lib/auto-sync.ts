@@ -80,7 +80,7 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
       const outcome = await syncCashIsaFromBank(ctx);
       if (!outcome) return;
       ranNow = true;
-      if (outcome.created > 0 || outcome.removed > 0) ctx.api.logger.info(`[cash-isa] ${trigger}: ${bankRefNote(outcome)}`);
+      if (outcome.created > 0 || outcome.removed > 0 || outcome.diverted > 0 || outcome.cleaned > 0) ctx.api.logger.info(`[cash-isa] ${trigger}: ${bankRefNote(outcome)}`);
       else if (outcome.failed.length > 0) ctx.api.logger.warn(`[cash-isa] ${trigger}: ${bankRefNote(outcome)}`);
     } catch (e) {
       if (busyRelook.handle(trigger, e)) {

@@ -1,4 +1,4 @@
-import type { ActivityImport, AddonContext } from "@wealthfolio/addon-sdk";
+import type { Account, ActivityImport, AddonContext } from "@wealthfolio/addon-sdk";
 import {
   MOVE_MATCH_WINDOW_MS,
   T212_CASH_ISA_PROVIDER_ID,
@@ -19,13 +19,16 @@ import {
   trading212Refs,
   withoutUnsaved,
   type ImportLedger,
+  type MoveRow,
   type RefusedRows,
   type UnsavedRow,
 } from "@wf-addons/kit";
 import { PROVIDER } from "../constants";
 import {
   bankRefNote,
+  cashIsaBankRows,
   confirmWrittenSides,
+  confirmedSideRows,
   quotesRef,
   bankLookSignature,
   syncBankSides,
@@ -169,20 +172,34 @@ export async function syncCashIsaFromBank(ctx: AddonContext): Promise<BankRefOut
     // cannot tell: look under the lock
   }
 
-  const outcome = await lock.run(ctx, async (locked) => {
-    // Re-read under the lock: what was read above may be out of date by now.
-    const state = await getCashIsaState(locked);
-    if (state.removed || !state.refs?.length) return null;
-    const found = await findCashIsa(locked, await locked.api.accounts.getAll());
-    return found.account ? syncBankSides(locked, found.account.id, state.refs) : null;
-  });
+  const outcome = await lock.run(ctx, syncCashIsaUnderLock);
   // Remembered only when the look changed nothing, so the next one sees the result of this one.
   // A look that fails every time (a row Wealthfolio refuses) is thereby repeated once an hour.
   lastLook =
-    signature && outcome && outcome.created === 0 && outcome.removed === 0 && outcome.linked === 0
+    signature && outcome && outcome.created === 0 && outcome.removed === 0 && outcome.linked === 0 && outcome.diverted === 0 && outcome.cleaned === 0
       ? { signature, at: Date.now() }
       : null;
   return outcome;
+}
+
+/**
+ * The look of {@link syncCashIsaFromBank} itself, for a caller that already holds the sync lock (a
+ * sync, which must not take it again): `locked` is the guarded ctx. Reads everything again, since what
+ * was read before the lock may be out of date. Null when there is nothing to look for.
+ */
+export async function syncCashIsaUnderLock(locked: AddonContext): Promise<BankRefOutcome | null> {
+  const state = await getCashIsaState(locked);
+  if (state.removed || !state.refs?.length) return null;
+  const found = await findCashIsa(locked, await locked.api.accounts.getAll());
+  return found.account ? syncBankSides(locked, found.account.id, state.refs) : null;
+}
+
+/** The bank rows the Cash ISA step looks at (see `cashIsaBankRows`): none when no reference is saved, the Cash ISA was removed or has no account. */
+export async function cashIsaStepRows(ctx: AddonContext, accounts: Account[]): Promise<(r: MoveRow) => boolean> {
+  const { refs, removed } = await getCashIsaState(ctx);
+  if (removed || !refs?.length) return () => false;
+  const { account } = await findCashIsa(ctx, accounts);
+  return account ? cashIsaBankRows(accounts, account, refs) : () => false;
 }
 
 /** Whether `account` is the Cash account this add-on created for the Cash ISA. */
@@ -304,21 +321,19 @@ async function importRows(
   );
   if (rows.length === 0) return { imported: 0, duplicates: 0, linked: 0, unsaved: [], refused: emptyRefused() };
   const existing = await ctx.api.activities.getAll(accountId);
-  const reconciled = reconcileWithLedger(
-    rows,
-    existing,
-    await store.get<ImportLedger>(LEDGER_KEY, {}),
-    accountId,
-  );
+  const savedLedger = await store.get<ImportLedger>(LEDGER_KEY, {});
+  const reconciled = reconcileWithLedger(rows, existing, savedLedger, accountId);
   const { present } = reconciled;
-  const { toImport, adopted, adoptedRows } = adoptUntrackedRows(reconciled.toImport, existing, reconciled.ledger, accountId, {
+  // A row an earlier export already confirmed is that export's, even though the ledger skips ids in this one: never adopt it twice.
+  const confirmed = await confirmedSideRows(ctx, savedLedger);
+  const { toImport, adopted, adoptedRows } = adoptUntrackedRows(reconciled.toImport, existing.filter((e) => !confirmed.has(e.id)), reconciled.ledger, accountId, {
     equivalents: { DEPOSIT: ["TRANSFER_IN"], WITHDRAWAL: ["TRANSFER_OUT"] },
     // The two legs of a move can be dated days apart; a transfer made by hand carries one date.
     windowMs: MOVE_MATCH_WINDOW_MS,
   });
   await confirmWrittenSides(
     ctx,
-    adoptedRows.map((r) => r.id),
+    adoptedRows.map((r, i) => ({ row: r.id, exportId: adopted[i]?.id })),
   );
   let imported = 0;
   let unsaved: UnsavedRow[] = [];

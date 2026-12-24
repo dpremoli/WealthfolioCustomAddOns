@@ -734,3 +734,44 @@ signature less than an hour old, or a first look with nothing to write, returns 
   unlinked, and one `saveMany` restores the bank row and deletes ours. The order matters: the host
   deletes both halves of a linked pair, and refuses to change the type of one.
 - Bank rows that the export contradicts are kept in `t212_cash_isa_bankref_unmatched` for Settings.
+- **Arrivals.** The money may land in Invest or the Stocks ISA instead (accounts of this add-on with a
+  numeric `providerAccountId`). An unlinked row there that is the opposite of a payment (`isMoveMatch`, so
+  `MOVE_MATCH_WINDOW_MS` for every case, assumed sides included) is an arrival. The candidates are the
+  banks of assumed sides, and unlinked quoting bank rows that no unlinked Cash ISA row of its own matches
+  (the export wins). An arrival is off limits when an unlinked move of the same amount in another Trading 212
+  account, or an unlinked Trading 212 bank row not quoting the reference, explains it. The nearest
+  pairs win, repeated until no pair is left (`matchArrivals`); an exact tie changes nothing. A payment with no
+  side is linked at once (`convertAndLinkMoves`) and gets none. **Sync order:** an *uncontradicted* side is taken
+  away for an arrival only when the payment's own bank account holds a row of any type dated at or after the
+  arrival and not in the future (`caughtUp`, `syncBankSides`); before that the arrival may be the deposit of a payment that bank has not synced
+  yet, whose own row would then explain it. `bankLookSignature` signs, for each actual arrival, only whether the bank
+  has caught up with it (yes or no) and the ids of the rows that could explain it instead, so an unrelated new
+  bank row does not make the look take the lock. Once allowed, the side is removed first (order above, the
+  bank row passed on with its restored type) and the payment linked. A diverted payment is not told apart from
+  a mistaken one by the export alone: if a CSV later shows the deposit, `importCashIsa` adds it and the
+  bank-Invest link stays. `importRows` keeps rows already confirmed in the sides store
+  (`confirmedSideRows`) out of `adoptUntrackedRows`, which the ledger cannot do for ids present in the same
+  export, so a confirmed deposit is never adopted a second time. Confirming stores the export row's id on the
+  side (`exportId`), and a row is kept out only while the saved ledger holds that id: `confirmWrittenSides` runs
+  before the ledger is written, and an import that failed in between must adopt the row again. A side confirmed
+  before 2.8.6 has no id and is kept out as before (its ledger entry was written in the ordinary case).
+- **Orphans.** A removal can stop between the unlink and `saveMany`, and then another matcher may link
+  the free bank row with the arrival. An assumed row that is itself unlinked, still carries our comment
+  and whose bank row is linked (known) with a row outside the Cash ISA is deleted alone: the host
+  refuses to change the type of a linked leg. If the bank row is linked inside the Cash ISA, or its
+  link state cannot be read, nothing is touched. Every such delete (`deleteAlone`) reads the row's link
+  again right before, and fails if it is linked: Monzo has its own lock and may have linked it to another
+  payment since, and the host would delete that too. When a removal fails after the unlink but the link to
+  the arrival succeeds in the same run, the leftover row is deleted in that run. If that second try works, the
+  first error is dropped from `failed`; if it fails, both are kept. `diverted` counts a diversion once, when it
+  is linked, and its same-run cleanup is not reported separately. An orphan deleted in a run that did not
+  link it (another add-on or the user did) is counted in `cleaned` and reported by `bankRefNote` and the auto-sync
+  log; neither kind lets the run be remembered as unchanged (`lastLook`).
+- **After an Invest sync.** `syncConnections` leaves out of `linkWithBankAccounts` exactly the bank rows the
+  Cash ISA step looks at (`cashIsaBankRows`, shared with `syncBankSides`: quoting a reference, in the Cash
+  ISA's currency, in an active cash or card account); an equal payment to the Cash ISA, nearer in time,
+  would otherwise take the deposit. No saved reference, a removed or missing Cash ISA leave nothing out. It
+  then calls `syncCashIsaUnderLock` with its own guarded ctx, since the sync already holds the lock. Reading
+  the accounts for this, and the step itself, never fail the sync: if the read fails nothing is linked
+  in that sync. Errors there never fail the sync. `bankLookSignature` reads the investing accounts only while a payment has no
+  confirmed side, and signs only the rows that match such a payment.

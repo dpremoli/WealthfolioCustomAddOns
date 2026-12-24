@@ -265,6 +265,7 @@ describe("pages (smoke)", () => {
     renderPage(SettingsPage, ctx);
     const input = (await screen.findByLabelText(/Bank reference/)) as HTMLInputElement;
     expect(input.value).toBe("11112222");
+    expect(screen.getByText(/If the same amount turns up in Invest or your Stocks ISA instead, the transfer is linked there \(Transactions mode only\)\./)).toBeTruthy();
     expect(screen.getByText(/£1,000\.00 on 14 Jul 2026/)).toBeTruthy();
 
     fireEvent.change(input, { target: { value: "Ref" } });

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import type { AddonContext } from "@wealthfolio/addon-sdk";
+import { HttpError } from "@wf-addons/kit";
 import {
   MIN_SPLIT_WINDOW_MS,
   Trading212Client,
@@ -29,6 +30,8 @@ const json = (body: unknown, status = 200, headers: Record<string, string> = {})
 function makeClient(
   handler: (req: Req, n: number) => Res | Promise<Res> | Error,
   env: "live" | "demo" = "demo",
+  // A fake clock: `sleep` moves it, and the client reads it instead of Date.now.
+  clock?: { t: number },
 ) {
   const requests: Req[] = [];
   const request = vi.fn(async (req: Req) => {
@@ -38,8 +41,14 @@ function makeClient(
     return out;
   });
   const ctx = { api: { network: { request } } } as unknown as AddonContext;
-  const sleep = vi.fn(async () => {});
-  const client = new Trading212Client(ctx, { env, secretKey: "t212_auth_c1" }, { sleep });
+  const sleep = vi.fn(async (ms: number) => {
+    if (clock) clock.t += ms;
+  });
+  const client = new Trading212Client(
+    ctx,
+    { env, secretKey: "t212_auth_c1" },
+    { sleep, now: clock ? () => clock.t : undefined },
+  );
   return { client, requests, request, sleep };
 }
 
@@ -379,6 +388,217 @@ describe("Trading212Client.runExport", () => {
       client.runExport({ timeFrom: "2025-01-01T00:00:00.000Z", timeTo: "2025-06-01T00:00:00.000Z" }),
     ).rejects.toThrow("connection reset by peer");
     expect(requests.filter((r) => r.method === "POST")).toHaveLength(1); // never split/re-requested
+  });
+});
+
+// --- when the export is asked for and when it is checked -------------------
+
+const T0 = Date.parse("2026-03-10T12:00:00Z"); // a whole second: x-ratelimit-reset is in seconds
+const WINDOW = { timeFrom: "2026-03-01T00:00:00.000Z", timeTo: "2026-03-10T12:00:00.000Z" };
+const CSV = `${HDR}\nDeposit,t,1`;
+const resetIn = (ms: number) => (t: number) => ({ "x-ratelimit-reset": String((t + ms) / 1000) });
+
+/**
+ * Trading 212 on a fake clock. A report is Processing until `finishAt` (ms on that clock), Finished
+ * after. `listHeaders(now)` gives the headers of a list answer; `onPost(n)` can fail the n-th POST call (the broker's own retries count).
+ */
+function timedServer(opts: {
+  finishAt: number;
+  listHeaders?: (t: number) => Record<string, string>;
+  onPost?: (n: number) => Res | Error | undefined;
+  csvFor?: (from: string, to: string) => string | Error;
+}) {
+  const clock = { t: T0 };
+  const posts: { timeFrom: string; timeTo: string }[] = [];
+  let postCalls = 0;
+  const listedAt: number[] = [];
+  const made = makeClient(
+    (req) => {
+      if (req.url.includes("/history/exports") && req.method === "POST") {
+        const failure = opts.onPost?.(++postCalls);
+        if (failure) return failure;
+        posts.push(JSON.parse(req.body!));
+        return json({ reportId: posts.length });
+      }
+      if (req.url.includes("/history/exports")) {
+        listedAt.push(clock.t);
+        const finished = clock.t >= opts.finishAt;
+        return json(
+          posts.map((p, i) => ({
+            reportId: i + 1,
+            timeFrom: p.timeFrom,
+            timeTo: p.timeTo,
+            dataIncluded: DATA_INCLUDED,
+            status: finished ? "Finished" : "Processing",
+            downloadLink: finished ? `https://dl.amazonaws.com/${i + 1}.csv` : undefined,
+          })),
+          200,
+          opts.listHeaders?.(clock.t),
+        );
+      }
+      const post = posts[Number(/(\d+)\.csv/.exec(req.url)?.[1]) - 1];
+      const out = opts.csvFor ? opts.csvFor(post.timeFrom, post.timeTo) : CSV;
+      return out instanceof Error ? out : { status: 200, headers: {}, body: out };
+    },
+    "demo",
+    clock,
+  );
+  const sleeps = () => made.sleep.mock.calls.map((c) => c[0]);
+  return { ...made, clock, posts, listedAt, sleeps };
+}
+
+describe("Trading212Client — asking early, checking on time", () => {
+  it("checks again when the rate limit resets, not a whole minute later", async () => {
+    const s = timedServer({ finishAt: T0 + 30_000, listHeaders: resetIn(37_000) });
+    const notes: string[] = [];
+    const requested = s.client.startExport(WINDOW);
+    await expect(s.client.runExport({ ...WINDOW, requested, onNote: (m) => notes.push(m) })).resolves.toBe(CSV);
+    expect(s.sleeps()).toEqual([20_000, 38_500]);
+    expect(s.listedAt).toEqual([T0 + 20_000, T0 + 58_500]);
+    expect(notes).toEqual(["Trading 212 had not finished the export yet; checking again in 39 s."]);
+  });
+
+  it("waits 65 s without a usable header, and never longer", async () => {
+    const cases: [string, ((t: number) => Record<string, string>) | undefined, number][] = [
+      ["no header", undefined, 65_000],
+      ["a reset in the past", resetIn(-5_000), 65_000],
+      ["a reset far away (read up to 60 s ahead, plus 1 s)", resetIn(600_000), 61_000],
+      ["a long Retry-After", () => ({ "Retry-After": "120" }), 65_000],
+    ];
+    for (const [label, listHeaders, second] of cases) {
+      const s = timedServer({ finishAt: T0 + 60_000, listHeaders });
+      await s.client.runExport({ ...WINDOW, requested: s.client.startExport(WINDOW) });
+      expect(s.sleeps(), label).toEqual([20_000, second]);
+    }
+  });
+
+  it("does not check before a list made just before the request allows it", async () => {
+    // The plain path lists first; its answer says the limit resets in 50 s.
+    const s = timedServer({ finishAt: T0, listHeaders: resetIn(50_000) });
+    await s.client.runExport(WINDOW);
+    expect(s.listedAt).toEqual([T0, T0 + 51_500]);
+    expect(s.sleeps()).toEqual([51_500]);
+  });
+
+  it("takes a report asked for 30 s ago without a second request or a sleep", async () => {
+    const s = timedServer({ finishAt: T0 });
+    await s.client.startExport(WINDOW);
+    s.clock.t += 30_000;
+    const requested = Promise.resolve({ reportId: 1, acceptedAt: T0 });
+    await expect(s.client.runExport({ ...WINDOW, requested })).resolves.toBe(CSV);
+    expect(s.posts).toHaveLength(1);
+    expect(s.sleeps()).toEqual([]);
+  });
+
+  it("sleeps the 15 s that are missing when the report was asked for 5 s ago", async () => {
+    const s = timedServer({ finishAt: T0 });
+    await s.client.startExport(WINDOW);
+    s.clock.t += 5_000;
+    await s.client.runExport({ ...WINDOW, requested: Promise.resolve({ reportId: 1, acceptedAt: T0 }) });
+    expect(s.sleeps()).toEqual([15_000]);
+  });
+
+  it("still checks once when the main part took longer than the ten minutes", async () => {
+    const s = timedServer({ finishAt: T0 });
+    await s.client.startExport(WINDOW);
+    s.clock.t += 11 * 60_000;
+    await expect(
+      s.client.runExport({ ...WINDOW, requested: Promise.resolve({ reportId: 1, acceptedAt: T0 }) }),
+    ).resolves.toBe(CSV);
+  });
+
+  it("gives up ten minutes after it began collecting, not after the request", async () => {
+    const s = timedServer({ finishAt: Infinity, listHeaders: resetIn(1_000) });
+    await s.client.startExport(WINDOW);
+    s.clock.t += 5 * 60_000;
+    const err = await s.client
+      .runExport({ ...WINDOW, requested: Promise.resolve({ reportId: 1, acceptedAt: T0 }) })
+      .catch((e) => e);
+    expect(err.message).toMatch(/timed out after 10 minutes/);
+    // Collecting began 5 minutes after the request: about ten minutes of checks follow.
+    expect(s.clock.t - (T0 + 5 * 60_000)).toBeGreaterThanOrEqual(10 * 60_000);
+    expect(s.clock.t - (T0 + 5 * 60_000)).toBeLessThan(11 * 60_000);
+  });
+
+  it("asks again for the same window when the request was lost on the connection", async () => {
+    // Down for longer than the broker's own retries (one try and three more).
+    const s = timedServer({ finishAt: T0, onPost: (n) => (n <= 4 ? new Error("Failed to fetch") : undefined) });
+    const requested = s.client.startExport(WINDOW);
+    await expect(s.client.runExport({ ...WINDOW, requested })).resolves.toBe(CSV);
+    expect(s.posts).toEqual([{ ...WINDOW, dataIncluded: DATA_INCLUDED }]);
+  });
+
+  it("throws what Trading 212 answered to the request instead of asking again", async () => {
+    const s = timedServer({ finishAt: T0, onPost: () => ({ status: 400, headers: {}, body: "bad window" }) });
+    const requested = s.client.startExport(WINDOW);
+    const err = await s.client.runExport({ ...WINDOW, requested }).catch((e) => e);
+    expect(err).toBeInstanceOf(HttpError);
+    expect((err as HttpError).status).toBe(400);
+    expect(s.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+  });
+
+  it("leaves no unhandled rejection when nobody collects a failed request", async () => {
+    const seen: unknown[] = [];
+    const onUnhandled = (e: unknown) => seen.push(e);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const s = timedServer({ finishAt: T0, onPost: () => ({ status: 400, headers: {}, body: "no" }) });
+      const requested = s.client.startExport(WINDOW);
+      await new Promise((r) => setTimeout(r, 20)); // real timers: let Node look for unhandled rejections
+      expect(seen).toEqual([]);
+      await expect(requested).rejects.toBeInstanceOf(HttpError); // whoever awaits it still gets the error
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("asks for each half itself when the report asked for is too large", async () => {
+    const wide = { timeFrom: "2026-01-01T00:00:00.000Z", timeTo: WINDOW.timeTo };
+    const mid = new Date((Date.parse(wide.timeFrom) + Date.parse(wide.timeTo)) / 2).toISOString();
+    const s = timedServer({
+      finishAt: T0,
+      csvFor: (from, to) => (from === wide.timeFrom && to === wide.timeTo ? new Error(TOO_LARGE_MSG) : `${HDR}\nok-${to.slice(0, 10)},x,1`),
+    });
+    const requested = s.client.startExport(wide);
+    const csv = await s.client.runExport({ ...wide, requested });
+    expect(s.posts.map((p) => [p.timeFrom, p.timeTo])).toEqual([
+      [wide.timeFrom, wide.timeTo],
+      [wide.timeFrom, mid],
+      [mid, wide.timeTo],
+    ]);
+    expect(csv.split("\n")).toHaveLength(3);
+  });
+
+  it("never waits longer than 65 s for the first check, even when the clock was set back after the request", async () => {
+    const s = timedServer({ finishAt: 0 });
+    const requested = s.client.startExport(WINDOW); // accepted at T0
+    await requested;
+    s.clock.t -= 10 * 60_000; // the clock is set back: the first check is 10 minutes and 20 s away
+    await expect(s.client.runExport({ ...WINDOW, requested })).resolves.toBe(CSV);
+    expect(s.sleeps()).toEqual([65_000]);
+  });
+
+  it("never waits longer than 65 s for the list limit, even when the clock was set back", async () => {
+    const s = timedServer({ finishAt: 0 });
+    await s.client.listExports(); // the limit is now 65 s away
+    s.clock.t -= 10 * 60_000; // the clock is set back
+    await s.client.startExport(WINDOW);
+    await expect(s.client.runExport({ ...WINDOW, requested: Promise.resolve({ reportId: 1, acceptedAt: s.clock.t }) })).resolves.toBe(CSV);
+    expect(s.sleeps()).toEqual([65_000]);
+  });
+
+  it("waits for a report in flight without asking again, with a real first sleep", async () => {
+    const s = timedServer({ finishAt: T0 + 30_000 });
+    s.posts.push({ ...WINDOW }); // the report Trading 212 is already making
+    await s.client.runExport({
+      ...WINDOW,
+      knownReports: [
+        { reportId: 1, timeFrom: WINDOW.timeFrom, timeTo: WINDOW.timeTo, dataIncluded: DATA_INCLUDED, status: "Processing" },
+      ],
+    });
+    expect(s.requests.filter((r) => r.method === "POST")).toHaveLength(0);
+    expect(s.sleeps()[0]).toBe(20_000);
+    expect(s.sleeps().every(Number.isFinite)).toBe(true);
   });
 });
 

@@ -12,6 +12,7 @@ import {
   refusedError,
   round2,
   trading212Refs,
+  withRetries,
   type ExistingActivityLike,
   spendingRulesNote,
   syncSpendingRules,
@@ -36,7 +37,13 @@ import type {
   TransactionItem,
 } from "../types";
 import { ADDON_ID } from "../constants";
-import { Trading212Client, cursorFromNextPage, isUnauthorized, transactionPageParams } from "../lib/t212-client";
+import {
+  Trading212Client,
+  cursorFromNextPage,
+  isUnauthorized,
+  transactionPageParams,
+  type RequestedExport,
+} from "../lib/t212-client";
 import {
   mapDividendToActivity,
   mapOrderToActivity,
@@ -125,6 +132,7 @@ const MAX_EXPORT_WINDOWS = 15;
 
 /** Card history is refreshed at most this often (each refresh is a slow CSV export). */
 const CARD_REFRESH_MS = 3 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Whether an RFC 3339 timestamp is at or before the watermark (compared as instants). */
 function atOrBefore(d: string, since: string): boolean {
@@ -278,10 +286,12 @@ function nonTradeNote(nonTrade: Record<string, number>): string | null {
 
 /**
  * Fetches card spend/refund/cashback rows (CSV-only data) for the dedicated card
- * account. On the first run (`cardSince` null) it walks back up to MAX_EXPORT_WINDOWS
+ * account. On the first run (`refresh.since` null) it walks back up to MAX_EXPORT_WINDOWS
  * one-year windows to backfill card history; thereafter it fetches a single window since
- * the card watermark. Rows are mapped with `cardAccountId`, and only those that actually
- * routed to the card account are returned (non-card rows are handled by the JSON path).
+ * the card watermark, an export that was asked for at the start of the sync (`refresh.requested`).
+ * Both end at `refresh.requestedAt`, the instant that becomes the new watermark.
+ * Rows are mapped with `cardAccountId`, and only those that actually routed to the card account are
+ * returned (non-card rows are handled by the JSON path).
  * Already-imported rows are skipped via `importedRefs`; the import's own duplicate check
  * is the backstop.
  */
@@ -290,17 +300,18 @@ async function fetchCardActivities(
   resolver: SymbolResolver,
   mainAccountId: string,
   cardAccountId: string,
-  cardSince: string | null,
+  refresh: CardRefresh,
   importedRefs: Set<string>,
   log: string[],
   onProgress: ProgressFn,
 ): Promise<{ activities: ActivityImport[]; recorded: ActivityImport[]; complete: boolean }> {
+  const cardSince = refresh.since;
   // Build the window list: a single recent window when we already have a watermark,
-  // otherwise a chain of one-year windows walked back from now (first-time backfill).
-  const now = new Date();
+  // otherwise a chain of one-year windows walked back from the same instant (first-time backfill).
+  const now = new Date(refresh.requestedAt);
   const windows: { start: Date; end: Date }[] = [];
   if (cardSince) {
-    windows.push({ start: new Date(cardSince), end: now });
+    windows.push({ start: new Date(refresh.from ?? cardSince), end: now });
   } else {
     let end = now;
     for (let w = 0; w < MAX_EXPORT_WINDOWS; w++) {
@@ -347,6 +358,7 @@ async function fetchCardActivities(
         timeFrom: start.toISOString(),
         timeTo: end.toISOString(),
         knownReports,
+        requested: cardSince ? refresh.requested : undefined,
         onNote: (m) => log.push(m),
       });
     } catch (e) {
@@ -384,6 +396,71 @@ async function categoriseCardSpending(ctx: AddonContext, log: string[]): Promise
   if (note) log.push(note);
 }
 
+/** What {@link startCardRefresh} decided at the start of a sync. */
+interface CardRefresh {
+  /** The card watermark; null for the first, multi-year walk. */
+  since: string | null;
+  /**
+   * Where the top-up window starts: early enough to hold every row already recorded that could match a
+   * new one by day (see {@link cardWindowStart}).
+   */
+  from?: string;
+  /** Taken just before the request: the end of the newest window and the new watermark. */
+  requestedAt: string;
+  /** The export asked for at the start (a top-up window only). */
+  requested?: Promise<RequestedExport>;
+}
+
+/**
+ * Decides at the start of a sync whether card history is due, and if a top-up is, asks Trading 212 for
+ * its export right away: the report takes 10-15 s to make and the card step only reads it once the rest
+ * of the account is synced. Returns null when the card history was refreshed less than 3 hours ago.
+ * The first, multi-year walk is not asked for ahead (it keeps its own order of requests).
+ */
+function startCardRefresh(
+  client: Trading212Client,
+  cardLastSync: string | null | undefined,
+  log: string[],
+): CardRefresh | null {
+  // Card rows only exist in CSV exports, and each export takes Trading 212 15-80 s to
+  // prepare under its rate limits, so recent card history is refreshed at most every few hours.
+  const sinceCard = cardLastSync ? Date.now() - Date.parse(cardLastSync) : Infinity;
+  if (sinceCard < CARD_REFRESH_MS) {
+    log.push(
+      `Card history refreshed ${Math.round(sinceCard / 60_000)} min ago; next refresh in ` +
+        `${Math.ceil((CARD_REFRESH_MS - sinceCard) / 60_000)} min.`,
+    );
+    return null;
+  }
+  // The windows end now, so the watermark is when this run asked, not when it finished.
+  const requestedAt = new Date().toISOString();
+  if (!cardLastSync) return { since: null, requestedAt };
+  const from = cardWindowStart(cardLastSync);
+  log.push(
+    `Asking Trading 212 for card history since ${from.slice(0, 10)}; it is read once the rest of ` +
+      "this account is synced.",
+  );
+  return {
+    since: cardLastSync,
+    from,
+    requestedAt,
+    requested: client.startExport({ timeFrom: from, timeTo: requestedAt }),
+  };
+}
+
+/**
+ * The start of the previous UTC day before the watermark. The importer matches a card row to the account's
+ * by its UTC day, type, amount and currency, and counts the window's recorded rows first (so a second
+ * identical coffee is still new): a recorded row can only match a new one from the watermark's own day
+ * on, and a day of margin covers a row stored with a shifted time. Rows seen again are recognised
+ * through the ledger and not imported again.
+ */
+function cardWindowStart(watermark: string): string {
+  const t = Date.parse(watermark);
+  if (Number.isNaN(t)) return watermark;
+  return new Date(Math.floor(t / DAY_MS) * DAY_MS - DAY_MS).toISOString();
+}
+
 /**
  * Self-contained card pipeline: fetches the connection's card rows ({@link fetchCardActivities})
  * and imports them into the dedicated card account, each with the transfer pair that funds it
@@ -403,32 +480,25 @@ async function syncCardAccount(
   log: string[],
   onProgress: ProgressFn,
   refused: RefusedRowsStore,
+  refresh: CardRefresh | null,
 ): Promise<{ imported: number; duplicates: number; rejected: RejectedRow[] }> {
-  // The card windows end "now", so the watermark is when this run started, not finished.
-  const startedAt = new Date().toISOString();
-  const { cardLastSync } = await getSyncState(ctx, conn.id);
-  // Card rows only exist in CSV exports, and each export takes Trading 212 15-80 s to
-  // prepare under its rate limits, so recent card history is refreshed at most every few hours.
-  const sinceCard = cardLastSync ? Date.now() - Date.parse(cardLastSync) : Infinity;
-  if (sinceCard < CARD_REFRESH_MS) {
-    log.push(
-      `Card history refreshed ${Math.round(sinceCard / 60_000)} min ago; next refresh in ` +
-        `${Math.ceil((CARD_REFRESH_MS - sinceCard) / 60_000)} min.`,
-    );
-    return { imported: 0, duplicates: 0, rejected: [] };
-  }
+  if (!refresh) return { imported: 0, duplicates: 0, rejected: [] };
   const importedRefs = await getImportedRefs(ctx, conn.id);
-  const { activities: acts, recorded, complete } = await fetchCardActivities(
+  const { activities: all, recorded, complete } = await fetchCardActivities(
     client,
     resolver,
     mainAccountId,
     cardAccountId,
-    cardLastSync ?? null,
+    refresh,
     importedRefs,
     log,
     onProgress,
   );
 
+  // A row still in the refused list was sent again with this sync's other rows; the export shows it again,
+  // and sending it a second time would count another attempt.
+  const waiting = new Set((await refused.pending()).map((unit) => unit[0]?.id));
+  const acts = all.filter((a) => !a.id || !waiting.has(a.id));
   if (acts.length > 0) onProgress({ phase: "import", message: `Importing ${acts.length} card activities…` });
   const out = await importer.importRows(acts.map((a) => withCardFunding(a, mainAccountId)), undefined, { recorded });
   if (out.accounted.length > 0) await addImportedRefs(ctx, conn.id, out.accounted);
@@ -441,7 +511,7 @@ async function syncCardAccount(
   // account with no card spending): otherwise every sync would repeat the multi-year walk.
   // After a failed export, leave it so the next sync retries the same windows.
   if (complete) {
-    await setCardLastSync(ctx, conn.id, startedAt);
+    await setCardLastSync(ctx, conn.id, refresh.requestedAt);
   } else {
     log.push("Card history incomplete (an export failed); the next sync retries it.");
   }
@@ -758,11 +828,14 @@ async function syncOne(
     const refused = new RefusedRowsStore(ctx, conn.id);
 
     if (mode === "HOLDINGS") {
+      const cardRefresh = cardAccountId
+        ? startCardRefresh(client, (await getSyncState(ctx, conn.id)).cardLastSync, log)
+        : null;
       const res = await syncHoldings(ctx, client, conn, accountId, resolver, onProgress, log, base);
       const out: SyncResult = { ...res, finishedAt: new Date().toISOString() };
       if (cardAccountId) {
         const retried = await retryRefused(ctx, conn.id, importer, refused, log);
-        const card = await syncCardAccount(ctx, client, conn, accountId, cardAccountId, resolver, importer, log, onProgress, refused);
+        const card = await syncCardAccount(ctx, client, conn, accountId, cardAccountId, resolver, importer, log, onProgress, refused, cardRefresh);
         const rejected = [...(retried?.rejected ?? []), ...card.rejected, ...(await fundExistingCardRows(ctx, importer, accountId, cardAccountId, log, refused))];
         logRejected(log, rejected);
         out.imported += card.imported;
@@ -791,7 +864,10 @@ async function syncOne(
       // Fixed rates set off a recalculation: the check against Trading 212 has to wait for it.
       if (fixed > 0) importer.lastWriteAt = Date.now();
     }
-    const { lastSync: since, backfillCheckpoint, backfillStartedAt } = await getSyncState(ctx, conn.id);
+    const { lastSync: since, backfillCheckpoint, backfillStartedAt, cardLastSync } = await getSyncState(ctx, conn.id);
+    // An incremental sync asks for its card export now, so Trading 212 makes it while the rest is synced.
+    // (After `healLedger`, which can turn the sync into a full backfill: that one reads its card rows inline.)
+    const cardRefresh = cardAccountId && since !== null ? startCardRefresh(client, cardLastSync, log) : null;
     const syncStartedAt = new Date().toISOString();
     const importedRefs = await getImportedRefs(ctx, conn.id);
 
@@ -1064,6 +1140,9 @@ async function syncOne(
       if (backfillComplete) {
         // The JSON fallback fetched everything up to this run's start.
         const watermark = exportFailed ? syncStartedAt : backfillStart;
+        // Saved before the watermark: once that is saved no later sync backfills again, and if storage
+        // is lost between the two, the next sync must still run the check.
+        await setVerification(ctx, conn.id, { ok: false, mismatches: [], positions: 0, checkedAt: new Date().toISOString(), settled: false, pending: true });
         await setLastSync(ctx, conn.id, watermark);
         await setBackfillCheckpoint(ctx, conn.id, null);
         await setBackfillStartedAt(ctx, conn.id, null);
@@ -1101,7 +1180,7 @@ async function syncOne(
       // via its own watermark: a one-time backfill the first time extraction is on, then a
       // recent top-up window thereafter.
       if (cardAccountId) {
-        const card = await syncCardAccount(ctx, client, conn, accountId, cardAccountId, resolver, importer, log, onProgress, refused);
+        const card = await syncCardAccount(ctx, client, conn, accountId, cardAccountId, resolver, importer, log, onProgress, refused, cardRefresh);
         cardResult = { imported: card.imported, duplicates: card.duplicates };
         rejected.push(...card.rejected);
         imported += card.imported;
@@ -1247,7 +1326,15 @@ async function verifyAndRepair(
   // holdings, so it does not wait for the recalculation: if that was merely not finished, the
   // activities agree with Trading 212 and nothing is added.
   if (!verification.ok && gaps.length > 0) {
-    const added = await repairSplits(importer, resolver, accountId, gaps, log, dividends);
+    let added = 0;
+    try {
+      added = await repairSplits(importer, resolver, accountId, gaps, log, dividends);
+    } catch (e) {
+      // The result of the check must still be saved: without it nothing would ever check again.
+      const why = errText(e);
+      const again = /next sync checks again/i.test(why) ? "" : `${/[.!?]$/.test(why) ? "" : "."} The next sync checks again.`;
+      log.push(`Could not add the missing split: ${why}${again}`);
+    }
     if (added > 0) {
       log.push(`Added ${added} missing split${added === 1 ? "" : "s"}; checking again.`);
       ({ verification } = await verifyAccount(ctx, client, accountId, resolver, importer, updates, onProgress));
@@ -1359,9 +1446,11 @@ export interface RunSyncOptions {
  * failures are captured per-account and don't abort the others.
  */
 export async function runSyncAll(
-  ctx: AddonContext,
+  hostCtx: AddonContext,
   opts: RunSyncOptions = {},
 ): Promise<MultiSyncResult> {
+  // One budget of repeats for the whole sync, every account together.
+  const ctx = withRetries(hostCtx);
   const confirmedModeSwitches = opts.confirmedModeSwitches ?? new Set<string>();
 
   const settings = await getSettings(ctx);
@@ -1383,7 +1472,7 @@ export async function runSyncAll(
 
   // Watches Wealthfolio's recalculations, so a check after an import reads settled holdings.
   const updates = new PortfolioUpdates(ctx);
-  // Trading 212 rate-limits per API key, so connections (each with its own key) sync side by
+  // Trading 212 rate-limits per account, so connections to different accounts sync side by
   // side: an Invest and an ISA backfill export and import at the same time.
   let perAccount: SyncResult[];
   try {
@@ -1462,7 +1551,7 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
         },
       });
       steps = markLastDone(steps);
-      await saveLastSteps(ctx, steps);
+      await saveLastSteps(withRetries(ctx), steps);
       // Mark the last step as done so the timeline shows a final check on every node.
       setState((s) => ({
         ...s,

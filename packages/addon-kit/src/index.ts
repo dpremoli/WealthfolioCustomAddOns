@@ -91,3 +91,11 @@ export {
   trading212Refs,
 } from "./move-match";
 export { startBackgroundChecks, type BackgroundChecksOptions } from "./scheduler";
+export {
+  LEASE_MS,
+  RENEW_MS,
+  SYNC_BUSY_MESSAGE,
+  SyncBusyError,
+  createSyncLock,
+  type SyncLock,
+} from "./sync-lock";

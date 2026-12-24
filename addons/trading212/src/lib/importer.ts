@@ -1,5 +1,14 @@
 import type { ActivityImport, AddonContext, ImportActivitiesResult } from "@wealthfolio/addon-sdk";
-import { contentKey, errText, reasonOf, selectNewActivities, type ExistingActivityLike, type RefusedUnit } from "@wf-addons/kit";
+import {
+  SyncBusyError,
+  contentKey,
+  errText,
+  isConnectionLost,
+  reasonOf,
+  selectNewActivities,
+  type ExistingActivityLike,
+  type RefusedUnit,
+} from "@wf-addons/kit";
 
 /**
  * Rows per checkImport/import call. Wealthfolio has no row cap for add-on imports (the web
@@ -8,6 +17,9 @@ import { contentKey, errText, reasonOf, selectNewActivities, type ExistingActivi
  * rejects is halved until the offending rows are isolated.
  */
 export const IMPORT_CHUNK_SIZE = 1000;
+
+/** After a lost `import`, how long to wait before each further look at the account. */
+const RECHECK_AFTER_LOST_MS = [1_000, 3_000];
 
 /**
  * Rows that have to be imported in one call. Wealthfolio links a TRANSFER_OUT and a TRANSFER_IN in
@@ -93,13 +105,15 @@ export class ActivityImporter {
   private readonly cardAccounts: Set<string>;
   /** When the last call that wrote rows (an import, a delete) returned (ms), 0 when none did. */
   lastWriteAt = 0;
+  private readonly sleep: (ms: number) => Promise<void>;
 
   constructor(
     private readonly ctx: AddonContext,
     private readonly chunkSize = IMPORT_CHUNK_SIZE,
-    opts: { cardAccountIds?: Iterable<string | undefined> } = {},
+    opts: { cardAccountIds?: Iterable<string | undefined>; sleep?: (ms: number) => Promise<void> } = {},
   ) {
     this.cardAccounts = new Set([...(opts.cardAccountIds ?? [])].filter((x): x is string => !!x));
+    this.sleep = opts.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
   }
 
   /** The activities `accountId` holds, read once per importer. */
@@ -224,6 +238,8 @@ export class ActivityImporter {
         throw new Error(`checkImport returned ${checked.length} rows for ${sent.length}`);
       }
     } catch (e) {
+      // A lost connection says nothing about any row: halving would only send the same rows again.
+      if (isConnectionLost(e)) throw e;
       if (units.length > 1) {
         const [a, b] = halves(units);
         await this.check(a, out);
@@ -263,6 +279,12 @@ export class ActivityImporter {
     try {
       res = await this.ctx.api.activities.import(sent);
     } catch (e) {
+      // The sync lock stopped this sync: nothing was sent, and no row was refused.
+      if (e instanceof SyncBusyError) throw e;
+      // The answer was lost, not the rows: they may be stored. Read the account, and never send them again.
+      if (isConnectionLost(e)) {
+        return this.settleByReading(sent, [], false, out, `the connection dropped (${errText(e)})`, true);
+      }
       return this.splitOrReject(units, out, `import refused it: ${errText(e)}`);
     }
     const rows = res.activities ?? [];
@@ -338,6 +360,13 @@ export class ActivityImporter {
    * Decides what happened to `sent` from the accounts themselves, read again after the call: a row
    * the account now holds more of (by content) than before was stored; one it held before was
    * already there; one it does not hold was not saved.
+   *
+   * `strict` is for a call whose answer was lost: a row counts as stored only if the account holds more
+   * of its content than before the call. "It was there before" is not enough, or a new row identical to
+   * an old one would be recorded as imported and never imported again. If any row is left, this throws,
+   * so nothing is recorded and the watermark stays: the next sync counts what the account holds. (A second
+   * writer adding an identical row to the same account in that moment would make an unsaved row look
+   * stored; the same goes for two syncs of one account at once.)
    */
   private async settleByReading(
     sent: ActivityImport[],
@@ -345,26 +374,51 @@ export class ActivityImporter {
     perRow: boolean,
     out: ImportOutcome,
     why: string,
+    strict = false,
   ): Promise<void> {
     const accounts = [...new Set(sent.map((a) => a.accountId))];
-    const added = new Map<string, number>();
-    const before = new Map<string, number>();
-    for (const accountId of accounts) {
-      const old = this.existing.get(accountId) ?? [];
-      const now = [...(await this.ctx.api.activities.getAll(accountId))] as ExistingActivityLike[];
-      const count = (list: ExistingActivityLike[]) => {
-        const m = new Map<string, number>();
-        for (const e of list) m.set(`${accountId}|${contentKey(e)}`, (m.get(`${accountId}|${contentKey(e)}`) ?? 0) + 1);
-        return m;
-      };
-      const was = count(old);
-      for (const [k, n] of count(now)) {
-        added.set(k, Math.max(0, n - (was.get(k) ?? 0)));
-        before.set(k, was.get(k) ?? 0);
+    // What each account held before the call, kept apart from the view that is replaced by each reading.
+    const baseline = new Map(accounts.map((id) => [id, this.existing.get(id) ?? []]));
+    const read = async () => {
+      const added = new Map<string, number>();
+      const before = new Map<string, number>();
+      for (const accountId of accounts) {
+        const now = [...(await this.ctx.api.activities.getAll(accountId))] as ExistingActivityLike[];
+        const count = (list: ExistingActivityLike[]) => {
+          const m = new Map<string, number>();
+          for (const e of list) m.set(`${accountId}|${contentKey(e)}`, (m.get(`${accountId}|${contentKey(e)}`) ?? 0) + 1);
+          return m;
+        };
+        const was = count(baseline.get(accountId)!);
+        for (const [k, n] of count(now)) {
+          added.set(k, Math.max(0, n - (was.get(k) ?? 0)));
+          before.set(k, was.get(k) ?? 0);
+        }
+        this.existing.set(accountId, now);
       }
-      this.existing.set(accountId, now);
+      return { added, before };
+    };
+    const missing = (added: Map<string, number>) => {
+      const left = new Map(added);
+      let n = 0;
+      for (const a of sent) {
+        const k = `${a.accountId}|${contentKey(a)}`;
+        if ((left.get(k) ?? 0) > 0) left.set(k, left.get(k)! - 1);
+        else n++;
+      }
+      return n;
+    };
+    let { added, before } = await read();
+    // The host finishes a write it had queued after the client is gone: look again before giving up.
+    if (strict) {
+      for (const ms of RECHECK_AFTER_LOST_MS) {
+        if (missing(added) === 0) break;
+        await this.sleep(ms);
+        ({ added, before } = await read());
+      }
     }
     let any = false;
+    let unsaved = 0;
     sent.forEach((a, i) => {
       const k = `${a.accountId}|${contentKey(a)}`;
       if ((added.get(k) ?? 0) > 0) {
@@ -375,6 +429,8 @@ export class ActivityImporter {
           out.accounted.push(a.id);
           out.importedIds.push(a.id);
         }
+      } else if (strict) {
+        unsaved++;
       } else if (perRow && rows[i].isValid === false) {
         out.rejected.push({ activity: a, reason: reasonOf(rows[i]) });
       } else if ((before.get(k) ?? 0) > 0) {
@@ -385,6 +441,12 @@ export class ActivityImporter {
       }
     });
     if (any) this.lastWriteAt = Date.now();
+    if (unsaved > 0) {
+      throw new Error(
+        `The connection dropped while Wealthfolio was saving ${sent.length} row${sent.length === 1 ? "" : "s"}, and ` +
+          `${sent.length === 1 ? "it is not" : "not all of them are"} there yet. The next sync checks again and adds what is missing.`,
+      );
+    }
   }
 
   /** Halves a call that failed as a whole to find the rows behind it; a single unit is rejected. */

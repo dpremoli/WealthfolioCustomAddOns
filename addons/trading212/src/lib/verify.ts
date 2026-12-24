@@ -19,6 +19,12 @@ export interface Verification {
    * gave up waiting, so a mismatch may only mean the numbers were not up to date yet.
    */
   settled: boolean;
+  /**
+   * A placeholder saved when a backfill finished but the check did not run (the connection dropped
+   * in a step between): nothing was compared, so it holds no differences, and the next sync runs the
+   * check because it is not ok.
+   */
+  pending?: boolean;
 }
 
 /** A Trading 212 position with the Wealthfolio symbol it resolves to (null: not matched). */

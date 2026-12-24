@@ -99,3 +99,4 @@ export {
   createSyncLock,
   type SyncLock,
 } from "./sync-lock";
+export { isConnectionLost, withRetries } from "./connection";

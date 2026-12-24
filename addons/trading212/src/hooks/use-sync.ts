@@ -57,6 +57,8 @@ import { cardSpendingRules } from "../lib/spending-category";
 import { SymbolResolver, importAssetFields, type ResolveDiag } from "../lib/symbol-resolver";
 import { ActivityImporter, describeRejected, type ImportUnit, type RejectedRow } from "../lib/importer";
 import { RefusedRowsStore } from "../lib/refused";
+import { activeCashIsaRefs, syncCashIsaUnderLock } from "../lib/cash-isa";
+import { bankRefNote, quotesRef } from "../lib/cash-isa-refs";
 import { endLive, liveSync, lock, publishProgress, startLive, subscribeLive } from "../lib/sync-lock";
 import { CARD_FUNDING_COMMENT, fundingForExisting, isFundingId, orphanFundingLegs, refundTwins, withCardFunding } from "../lib/card-funding";
 import { foldMonthlyInterest } from "../lib/interest";
@@ -1421,9 +1423,10 @@ function logRejected(log: string[], rejected: RejectedRow[]): void {
  * "Trading TwoOneTwo") or one of the user's Trading 212 account numbers quoted as the reference.
  * Rows without a counterpart stay deposits and withdrawals: Wealthfolio's ISA allowance counts a
  * deposit, and a linked transfer from outside the ISA, but not an unlinked transfer. The card
- * funding pairs are already linked and are left out. Never throws.
+ * funding pairs are already linked and are left out. `cashIsaRefs`: the Cash ISA's bank references in use; bank
+ * rows quoting one are left out. Never throws.
  */
-async function linkWithBankAccounts(ctx: AddonContext, accountId: string) {
+async function linkWithBankAccounts(ctx: AddonContext, accountId: string, cashIsaRefs: string[]) {
   try {
     const accounts = await ctx.api.accounts.getAll();
     const refs = trading212Refs(accounts);
@@ -1432,7 +1435,9 @@ async function linkWithBankAccounts(ctx: AddonContext, accountId: string) {
       mine: [accountId],
       theirs: (a) => a.provider !== T212_PROVIDER && a.accountType !== "SECURITIES",
       mineRow: (r) => r.comment !== CARD_FUNDING_COMMENT,
-      theirRow: (r) => isTrading212Payee(r.comment, refs),
+      // A payment quoting the Cash ISA's reference is left to the Cash ISA step that follows (see `syncBankSides`):
+      // an equal payment to the Cash ISA, nearer in time, would otherwise take this account's deposit.
+      theirRow: (r) => isTrading212Payee(r.comment, refs) && !quotesRef(r.comment, cashIsaRefs),
     });
   } catch (err) {
     return { linked: 0, ambiguous: [] as string[], failed: [(err as Error).message] };
@@ -1534,11 +1539,24 @@ async function syncConnections(
 
   // Pair each account's deposits and withdrawals with the bank side of the move, one account at a
   // time so two accounts never race for the same bank row.
+  const cashIsaRefs = await activeCashIsaRefs(ctx).catch(() => []);
+  let linkedAny = false;
   for (const r of perAccount) {
     const conn = connections.find((c) => c.id === r.connectionId);
     if (!conn || conn.needsCredentials || connectionMode(conn) !== "TRANSACTIONS") continue;
-    const note = moveLinkNote("your bank accounts", await linkWithBankAccounts(ctx, r.accountId));
+    linkedAny = true;
+    const note = moveLinkNote("your bank accounts", await linkWithBankAccounts(ctx, r.accountId, cashIsaRefs));
     if (note) r.log.push(note);
+  }
+  // Then the Cash ISA's bank payments the money of which landed in these accounts instead (we hold the lock).
+  if (linkedAny && cashIsaRefs.length > 0 && perAccount.length > 0) {
+    try {
+      const outcome = await syncCashIsaUnderLock(ctx);
+      const note = outcome && bankRefNote(outcome);
+      if (note) perAccount[0]!.log.push(note);
+    } catch {
+      // a nicety on top of a sync that has succeeded: the hourly look tries again
+    }
   }
 
   if (resolver.isDirty) await setSymbolMap(ctx, resolver.snapshot());

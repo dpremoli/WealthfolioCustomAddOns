@@ -734,3 +734,25 @@ signature less than an hour old, or a first look with nothing to write, returns 
   unlinked, and one `saveMany` restores the bank row and deletes ours. The order matters: the host
   deletes both halves of a linked pair, and refuses to change the type of one.
 - Bank rows that the export contradicts are kept in `t212_cash_isa_bankref_unmatched` for Settings.
+- **Arrivals.** The money may land in Invest or the Stocks ISA instead (accounts of this add-on with a
+  numeric `providerAccountId`). An unlinked row there that is the opposite of a payment (`isMoveMatch`, so
+  `MOVE_MATCH_WINDOW_MS` for every case, assumed sides included) is an arrival. The candidates are the
+  banks of assumed sides, and unlinked quoting bank rows that no unlinked Cash ISA row of its own matches
+  (the export wins). An arrival is off limits when an unlinked move of the same amount in another Trading 212
+  account, or an unlinked Trading 212 bank row not quoting the reference, explains it. The nearest
+  pairs win, repeated until no pair is left (`matchArrivals`); an exact tie changes nothing. A paired
+  payment is linked to its arrival (`convertAndLinkMoves`) and gets no side; a side written earlier is
+  removed first, in the order above, and the bank row is passed on with its restored type. A diverted
+  payment is not told apart from a contradicted one by the export alone: if a CSV later shows the
+  deposit, `importCashIsa` adds it and the bank–Invest link stays.
+- **Orphans.** A removal can stop between the unlink and `saveMany`, and then another matcher may link
+  the free bank row with the arrival. An assumed row that is itself unlinked, still carries our comment
+  and whose bank row is linked (known) with a row outside the Cash ISA is deleted alone: the host
+  refuses to change the type of a linked leg. If the bank row is linked inside the Cash ISA, or its
+  link state cannot be read, nothing is touched.
+- **After an Invest sync.** `syncConnections` leaves bank rows quoting the Cash ISA's reference out of
+  `linkWithBankAccounts` (an equal payment to the Cash ISA, nearer in time, would take the deposit; no
+  saved reference, a removed or missing Cash ISA leave nothing out), and then calls
+  `syncCashIsaUnderLock` with its own guarded ctx, since the sync already holds the lock. Errors there
+  never fail the sync. `bankLookSignature` reads the investing accounts only while a payment has no
+  confirmed side, and signs only the rows that match such a payment.

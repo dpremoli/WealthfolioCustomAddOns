@@ -77,7 +77,9 @@ export function CashIsaBankRef({ ctx }: { ctx: AddonContext }) {
         <p className="text-muted-foreground text-xs">
           The number after "Ref:" on a bank transfer to this Cash ISA. Transfers that quote it are
           then added here and counted as savings, not spending, without waiting for the next CSV. The
-          CSV still has the last word: if it shows a different amount, the added row is removed.
+          CSV still has the last word: if it shows a different amount, the added row is removed. If
+          the money lands in Invest or your Stocks ISA instead, because the yearly ISA limit is used
+          up, say, it is linked there after the next sync.
         </p>
       </FieldGroup>
       {message?.variant === "success" && <StatusMessage tone="success">{message.text}</StatusMessage>}

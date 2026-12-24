@@ -324,7 +324,16 @@ The added side assumes the whole payment reached the Cash ISA, and the export ha
 - same amount within 3 days: the added row becomes the export's row, and nothing is added twice;
 - a different amount, or an export that runs more than 3 days past the payment without it (part of
   the money went to Invest, say): the added row is removed, the bank row goes back to what it was,
-  and the payment is listed on the Cash ISA's row in Settings so you can check it.
+  and the payment is listed on the Cash ISA's row in Settings so you can check it;
+- the money landed in Invest or your Stocks ISA instead (the yearly ISA limit is used up, say): when
+  one of those accounts holds a deposit of the same amount within 3 days that nothing else explains,
+  the payment is linked to it, no Cash ISA row is added, and one added earlier is removed. This
+  happens on the next sync of that account, or the next hourly look. The receiving account must be
+  connected in **Transactions** mode: Holdings mode has no deposit rows. It is a guess from the
+  amount and the date. If an equal payment into the Cash ISA is mistaken for it, or the same
+  amount was moved between your Trading 212 accounts, the totals can be wrong by that amount until
+  the next Cash ISA CSV, which adds the real deposit; the link to the Invest row stays, so check
+  it in Wealthfolio's Activities.
 
 Wealthfolio deletes **both** halves of a linked transfer when you delete one. To remove only the Cash
 ISA's side, unlink the pair first; the add-on does not add that side again. (Importing a CSV that has
@@ -370,6 +379,12 @@ never a separate fee.
 - Requests can only reach the hosts declared in the manifest, over HTTPS.
 
 ---
+
+## Upgrading to 2.8.6
+
+- **A bank payment quoting the Cash ISA's reference whose money landed in Invest or your Stocks ISA** is now
+  linked to that deposit, instead of being counted twice (once there, once as an added Cash ISA row).
+  Nothing to do when you update: the next look repairs doubles that already exist.
 
 ## Upgrading to 2.8.5
 

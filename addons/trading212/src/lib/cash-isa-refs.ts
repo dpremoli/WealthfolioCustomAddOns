@@ -8,11 +8,15 @@ import {
   isMoneyIn,
   isMoneyOut,
   isMoveMatch,
+  isTrading212Payee,
   jsonStore,
+  matchNearest,
   moveUpdate,
+  trading212Refs,
   type MoveRow,
 } from "@wf-addons/kit";
 import { PROVIDER } from "../constants";
+import { CARD_FUNDING_COMMENT } from "./card-funding";
 
 /**
  * Bank moves to and from the Cash ISA, recognised by the Cash ISA's own bank reference.
@@ -26,6 +30,10 @@ import { PROVIDER } from "../constants";
  * export always wins. When it has the same amount, `importCashIsa` takes the row written here for
  * the export's own; when it shows something else, the row written here is removed, the bank row is
  * put back as it was, and the payment is reported ({@link UnmatchedMove}) for the user to look at.
+ *
+ * The money can also land in Invest or the Stocks ISA instead (the yearly ISA limit is used up, say).
+ * Then that account holds an unlinked row of the same amount ("arrival"), and the payment is linked to
+ * it: no Cash ISA row is written, and one written earlier is removed again.
  */
 
 /** {@link WrittenSide}[], newest last. */
@@ -93,12 +101,14 @@ export interface BankRefOutcome {
   linked: number;
   /** Cash ISA rows written earlier and removed now, because the export shows something else. */
   removed: number;
+  /** Bank moves linked with an Invest or Stocks ISA row, because the money landed there instead. */
+  diverted: number;
   /** Bank moves the export covers without showing that amount. */
   unmatched: UnmatchedMove[];
   failed: string[];
 }
 
-const none = (): BankRefOutcome => ({ created: 0, linked: 0, removed: 0, unmatched: [], failed: [] });
+const none = (): BankRefOutcome => ({ created: 0, linked: 0, removed: 0, diverted: 0, unmatched: [], failed: [] });
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
@@ -114,6 +124,9 @@ export function bankRefNote(o: BankRefOutcome): string | null {
   const parts: string[] = [];
   if (o.created > 0) {
     parts.push(`Cash ISA: added ${plural(o.created, "bank transfer")} by its bank reference (${o.linked} linked).`);
+  }
+  if (o.diverted > 0) {
+    parts.push(`Cash ISA: linked ${plural(o.diverted, "bank transfer")} with the Trading 212 account that received the money instead.`);
   }
   if (o.removed > 0) {
     parts.push(`Cash ISA: removed ${plural(o.removed, "row")} added from the bank's side, because the export shows a different amount.`);
@@ -145,8 +158,10 @@ export async function confirmWrittenSides(ctx: AddonContext, rowIds: string[]): 
 /**
  * Brings the Cash ISA in step with the bank moves that quote one of `refs`:
  *
- * 1. a side written earlier that the export has since contradicted is removed again;
- * 2. a bank move with no Cash ISA side gets one, linked as a transfer, unless the export already
+ * 1. a payment that an unlinked row of the same amount in Invest or the Stocks ISA explains is linked
+ *    to that row instead, and a side written for it earlier is removed (see {@link findArrivals});
+ * 2. a side written earlier that the export has since contradicted is removed again;
+ * 3. a bank move with no Cash ISA side gets one, linked as a transfer, unless the export already
  *    covers it and shows something else (then it is reported in `unmatched`).
  *
  * Bank moves that are linked, that an unlinked Cash ISA row of the same amount can still match
@@ -168,25 +183,55 @@ export async function syncBankSides(ctx: AddonContext, isaAccountId: string, ref
     const banks = accounts.filter((a) => isBankAccount(a, isaAccountId));
     const currency = (isa.currency ?? "").toUpperCase();
     const bankRows = (await Promise.all(banks.map((b) => moveRows(ctx, b.id)))).flat();
+    const quotes = (r: MoveRow) =>
+      refs.length > 0 && quotesRef(r.comment, refs) && (r.currency ?? "").toUpperCase() === currency;
 
-    if (await removeContradicted(ctx, isaAccountId, bankRows, sides, out)) await store.set(SIDES_KEY, sides);
-
-    const quoting = refs.length
-      ? bankRows.filter((r) => quotesRef(r.comment, refs) && (r.currency ?? "").toUpperCase() === currency)
-      : [];
     const open: MoveRow[] = [];
-    for (const r of quoting) {
+    for (const r of bankRows.filter(quotes)) {
       if ((await linkState(ctx, r.id)) === "unlinked") open.push(r); // linked, or unknown: leave it alone
     }
-    if (open.length === 0) {
+    const assumed = await assessSides(ctx, isaAccountId, bankRows, sides, out);
+    if (assumed.length === 0 && open.length === 0) {
       await saveUnmatched(ctx, []);
       return out;
     }
     const evidence = await readExport(ctx, isaAccountId, sides);
+
+    // Payments an arrival in another Trading 212 account may explain: the export has no row of its own for them.
+    const sideBanks = new Set(assumed.map((a) => a.bank.id));
+    const csvHas = (r: MoveRow) => evidence.unlinked.some((i) => isMoveMatch(r, i));
+    const payments = [
+      ...assumed.filter((a) => a.state !== "orphan" && !csvHas(a.bank)).map((a) => a.bank),
+      ...open.filter((r) => !sideBanks.has(r.id) && !csvHas(r)),
+    ];
+    const arrivals = payments.length > 0 ? await findArrivals(ctx, accounts, bankRows, refs, payments, evidence) : [];
+    const { pairs, tied } = matchArrivals(payments, arrivals);
+    const arrivalOf = new Map(pairs.map((p) => [p.key.id, p.match]));
+
+    const removal = await removeSides(ctx, assumed, arrivalOf, evidence, out);
+    if (removal.changed) await store.set(SIDES_KEY, sides);
+    // One pair at a time, so the kit's nearest-date matching has exactly one choice.
+    const linked = new Set<string>();
+    const unlinkable = new Set(tied.map((r) => r.id));
+    for (const { key, match } of pairs) {
+      const bank = removal.restored.get(key.id) ?? key;
+      const res = await convertAndLinkMoves(ctx, [match], [bank]);
+      if (res.linked > 0) linked.add(key.id);
+      else unlinkable.add(key.id);
+      out.diverted += res.linked;
+      out.failed.push(...res.failed);
+    }
+
+    const stillOpen = new Map<string, MoveRow>();
+    for (const r of [...open, ...removal.restored.values()]) if (quotes(r) && !linked.has(r.id)) stillOpen.set(r.id, r);
+    if (stillOpen.size === 0) {
+      await saveUnmatched(ctx, []);
+      return out;
+    }
     const seen = new Set(sides.map((s) => s.bank));
     const wanted: MoveRow[] = [];
-    for (const r of open) {
-      if (evidence.unlinked.some((i) => isMoveMatch(r, i))) continue; // the matching step can pair these
+    for (const r of stillOpen.values()) {
+      if (csvHas(r)) continue; // the matching step can pair these
       if (evidence.contradicts(r)) {
         out.unmatched.push({
           id: r.id,
@@ -195,7 +240,7 @@ export async function syncBankSides(ctx: AddonContext, isaAccountId: string, ref
           currency,
           direction: isMoneyOut(r) ? "to" : "from",
         });
-      } else if (!seen.has(r.id)) wanted.push(r);
+      } else if (!seen.has(r.id) && !unlinkable.has(r.id)) wanted.push(r);
     }
     if (wanted.length > 0) await writeSides(ctx, isaAccountId, currency, wanted, sides, out);
     await saveUnmatched(ctx, out.unmatched);
@@ -207,7 +252,8 @@ export async function syncBankSides(ctx: AddonContext, isaAccountId: string, ref
 
 /**
  * What `syncBankSides` would look at, as one string, read with plain reads (no lock needed): the
- * bank rows quoting a reference (and those a written side belongs to), the Cash ISA's rows, what
+ * bank rows quoting a reference (and those a written side belongs to), the Cash ISA's rows, the
+ * Invest and Stocks ISA rows that one of the bank rows without a confirmed side could match, what
  * is stored about written sides and unmatched moves, and the settings used. `idle` is true when
  * the look has certainly nothing to do: no bank row quotes a reference, no written side awaits
  * the export, and nothing is listed as unmatched.
@@ -227,6 +273,14 @@ export async function bankLookSignature(
   const pick = (r: MoveRow) => [r.id, r.activityType, r.date, r.amount, r.currency, r.comment];
   const bankRows = (await Promise.all(banks.map((b) => moveRows(ctx, b.id)))).flat();
   const relevant = bankRows.filter((r) => quotesRef(r.comment, refs) || sideBanks.has(r.id));
+  // What a new arrival in Invest or the Stocks ISA could still change: the payments with no confirmed side.
+  const confirmed = new Set(sides.filter((s) => s.confirmed).map((s) => s.bank));
+  const unconfirmed = new Set(sides.filter((s) => s.row && !s.confirmed).map((s) => s.bank));
+  const watch = relevant.filter((r) => !confirmed.has(r.id) && (quotesRef(r.comment, refs) || unconfirmed.has(r.id)));
+  const arrivals =
+    watch.length > 0
+      ? (await Promise.all(accounts.filter(isInvesting).map((a) => moveRows(ctx, a.id)))).flat().filter((a) => watch.some((w) => isMoveMatch(w, a)))
+      : [];
   const isaRows = (await ctx.api.activities.getAll(isaAccountId)) as unknown as MoveRow[];
   const byId = (a: unknown[], b: unknown[]) => String(a[0]).localeCompare(String(b[0]));
   const signature = JSON.stringify({
@@ -236,6 +290,7 @@ export async function bankLookSignature(
     unmatched,
     bank: relevant.map(pick).sort(byId),
     rows: isaRows.map(pick).sort(byId),
+    arrivals: arrivals.map(pick).sort(byId),
   });
   const idle =
     relevant.length === 0 && !sides.some((s) => s.row && !s.confirmed) && unmatched.length === 0;
@@ -268,51 +323,156 @@ async function readExport(ctx: AddonContext, isaAccountId: string, sides: Writte
   };
 }
 
+/** An assumed side, with the state of its links: both rows linked to each other, neither linked, or orphaned. */
+interface AssumedSide {
+  side: WrittenSide;
+  row: MoveRow;
+  bank: MoveRow;
+  /**
+   * `pair`: our row and the bank row are linked to each other. `free`: neither is linked (an earlier removal
+   * stopped half-way). `orphan`: our row is unlinked while the bank row is linked with a row outside the Cash ISA.
+   */
+  state: "pair" | "free" | "orphan";
+}
+
 /**
- * Removes the sides the export contradicts. The host deletes BOTH halves of a linked pair when one
- * is deleted, so the pair is always unlinked first, and the bank row goes back to what it was in
- * the same call that deletes ours. Returns whether `sides` changed.
+ * The sides written earlier and still waiting for the export, that this add-on may still act on: the
+ * Cash ISA row exists and still carries our comment (else it is the user's now), and it is not linked
+ * with anything else by hand. A link that cannot be read leaves the side alone.
  */
-async function removeContradicted(
+async function assessSides(
   ctx: AddonContext,
   isaAccountId: string,
   bankRows: MoveRow[],
   sides: WrittenSide[],
   out: BankRefOutcome,
-): Promise<boolean> {
+): Promise<AssumedSide[]> {
   const open = sides.filter((s) => s.row && !s.confirmed);
-  if (open.length === 0) return false;
-  const evidence = await readExport(ctx, isaAccountId, sides);
+  if (open.length === 0) return [];
   const isaRows = new Map((await moveRows(ctx, isaAccountId)).map((r) => [r.id, r]));
-  let changed = false;
+  const found: AssumedSide[] = [];
   for (const side of open) {
     const row = isaRows.get(side.row!);
     const bank = bankRows.find((r) => r.id === side.bank);
-    if (!row || !bank || !evidence.contradicts(bank)) continue;
-    // Edited since, so it is the user's row now.
-    if (row.comment !== COMMENT_IN && row.comment !== COMMENT_OUT) continue;
+    if (!row || !bank || (row.comment !== COMMENT_IN && row.comment !== COMMENT_OUT)) continue;
     try {
       const pair = await ctx.api.activities.getTransferPair(row.id);
       if (pair) {
         const ids = [pair.transferOut?.id, pair.transferIn?.id];
-        if (!ids.includes(row.id) || !ids.includes(bank.id)) continue; // linked with something else by hand
-        await ctx.api.activities.unlinkTransfer(row.id, bank.id);
+        if (ids.includes(row.id) && ids.includes(bank.id)) found.push({ side, row, bank, state: "pair" });
+        continue; // otherwise linked with something else by hand
       }
-      // Never delete on a guess: a pair still linked would take the bank row with it.
-      if ((await ctx.api.activities.getTransferPair(row.id)) != null) throw new Error("the transfer is still linked");
-      const res = await ctx.api.activities.saveMany({
-        updates: [moveUpdate(bank, isMoneyOut(bank) ? "WITHDRAWAL" : "DEPOSIT")],
-        deleteIds: [row.id],
-      });
-      if (res?.errors?.length) throw new Error(res.errors.map((e) => e.message).join("; "));
-      delete side.row;
-      changed = true;
-      out.removed++;
+      const bankPair = await ctx.api.activities.getTransferPair(bank.id);
+      if (!bankPair) found.push({ side, row, bank, state: "free" });
+      else {
+        const other = bankPair.transferOut?.id === bank.id ? bankPair.transferIn : bankPair.transferOut;
+        // Linked with a row in the Cash ISA itself: not ours to judge.
+        if (other?.accountId && other.accountId !== isaAccountId) found.push({ side, row, bank, state: "orphan" });
+      }
     } catch (err) {
       out.failed.push(`${side.bank}: ${(err as Error).message}`); // tried again on the next run
     }
   }
-  return changed;
+  return found;
+}
+
+/**
+ * Removes the sides the export contradicts, those whose payment an arrival explains (`arrivalOf`, by
+ * bank row id), and those left behind as orphans. The host deletes BOTH halves of a linked pair when
+ * one is deleted, so the pair is always unlinked first, and the bank row goes back to what it was in
+ * the same call that deletes ours. An orphan (its bank row is linked with another account's row
+ * already) is deleted alone: the host refuses to change the type of a linked leg.
+ * `changed`: whether `sides` changed; `restored`: the bank rows put back, as they are now.
+ */
+async function removeSides(
+  ctx: AddonContext,
+  assumed: AssumedSide[],
+  arrivalOf: Map<string, MoveRow>,
+  evidence: Awaited<ReturnType<typeof readExport>>,
+  out: BankRefOutcome,
+): Promise<{ changed: boolean; restored: Map<string, MoveRow> }> {
+  const result = { changed: false, restored: new Map<string, MoveRow>() };
+  for (const { side, row, bank, state } of assumed) {
+    const contradicted = evidence.contradicts(bank);
+    if (state !== "orphan" && !contradicted && !arrivalOf.has(bank.id)) continue;
+    try {
+      if (state === "orphan") {
+        await saveOrThrow(ctx, { deleteIds: [row.id] });
+        out.diverted++;
+      } else {
+        if (state === "pair") await ctx.api.activities.unlinkTransfer(row.id, bank.id);
+        // Never delete on a guess: a pair still linked would take the bank row with it.
+        if ((await ctx.api.activities.getTransferPair(row.id)) != null) throw new Error("the transfer is still linked");
+        const type = isMoneyOut(bank) ? "WITHDRAWAL" : "DEPOSIT";
+        await saveOrThrow(ctx, { updates: [moveUpdate(bank, type)], deleteIds: [row.id] });
+        result.restored.set(bank.id, { ...bank, activityType: type });
+        if (contradicted) out.removed++;
+      }
+      delete side.row;
+      result.changed = true;
+    } catch (err) {
+      out.failed.push(`${side.bank}: ${(err as Error).message}`); // tried again on the next run
+    }
+  }
+  return result;
+}
+
+async function saveOrThrow(ctx: AddonContext, req: Parameters<AddonContext["api"]["activities"]["saveMany"]>[0]): Promise<void> {
+  const res = await ctx.api.activities.saveMany(req);
+  if (res?.errors?.length) throw new Error(res.errors.map((e) => e.message).join("; "));
+}
+
+/**
+ * The unlinked rows in Invest and the Stocks ISA that one of `payments` could have paid for: equal
+ * amount the other way round, within the kit's window. Left out: a row that an unlinked move of the
+ * same amount from another Trading 212 account (or the Cash ISA's own export) explains, and one that
+ * an unlinked Trading 212 bank row not quoting the Cash ISA's reference explains (that payment went to
+ * Invest on purpose, and `linkWithBankAccounts` pairs them). A link that cannot be read leaves a row alone.
+ */
+async function findArrivals(
+  ctx: AddonContext,
+  accounts: Account[],
+  bankRows: MoveRow[],
+  refs: string[],
+  payments: MoveRow[],
+  evidence: Awaited<ReturnType<typeof readExport>>,
+): Promise<MoveRow[]> {
+  const investing = (await Promise.all(accounts.filter(isInvesting).map((a) => moveRows(ctx, a.id))))
+    .flat()
+    .filter((r) => r.comment !== CARD_FUNDING_COMMENT);
+  const t212 = trading212Refs(accounts);
+  const notLinked = async (rows: MoveRow[]) => {
+    for (const r of rows) if ((await linkState(ctx, r.id)) !== "linked") return true;
+    return false;
+  };
+  const arrivals: MoveRow[] = [];
+  for (const a of investing.filter((r) => payments.some((p) => isMoveMatch(p, r)))) {
+    if ((await linkState(ctx, a.id)) !== "unlinked") continue;
+    const bankOthers = bankRows.filter((b) => !quotesRef(b.comment, refs) && isTrading212Payee(b.comment, t212) && isMoveMatch(b, a));
+    const internal = [...investing.filter((r) => r.accountId !== a.accountId), ...evidence.unlinked].filter((r) => isMoveMatch(a, r));
+    if ((await notLinked(bankOthers)) || (await notLinked(internal))) continue;
+    arrivals.push(a);
+  }
+  return arrivals;
+}
+
+/**
+ * Pairs each payment with the nearest-dated arrival, and again with what is left until no pair is
+ * found (one pass can leave a pair behind when two payments prefer the same arrival). `tied`: the
+ * payments left with an arrival they match, because the nearest was not unique: nothing is done for those.
+ */
+function matchArrivals(payments: MoveRow[], arrivals: MoveRow[]) {
+  const pairs: { key: MoveRow; match: MoveRow }[] = [];
+  let keys = payments;
+  let free = arrivals;
+  for (;;) {
+    const found = matchNearest(keys, free, (p, a) => isMoveMatch(p, a), (p, a) => Math.abs(time(p) - time(a)));
+    if (found.pairs.length === 0) break;
+    pairs.push(...found.pairs);
+    keys = keys.filter((k) => !found.pairs.some((p) => p.key === k));
+    free = free.filter((a) => !found.pairs.some((p) => p.match === a));
+  }
+  return { pairs, tied: keys.filter((k) => free.some((a) => isMoveMatch(k, a))) };
 }
 
 async function writeSides(
@@ -388,6 +548,11 @@ async function linkState(ctx: AddonContext, id: string): Promise<"linked" | "unl
   } catch {
     return "unknown";
   }
+}
+
+/** An Invest or Stocks ISA account this add-on keeps: its provider id is the numeric Trading 212 account number. */
+function isInvesting(a: Account): boolean {
+  return a.provider === PROVIDER && /^\d+$/.test(a.providerAccountId ?? "");
 }
 
 /** A cash or card account the user banks with: not the Cash ISA, not one this add-on created. */

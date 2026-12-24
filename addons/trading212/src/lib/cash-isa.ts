@@ -169,20 +169,33 @@ export async function syncCashIsaFromBank(ctx: AddonContext): Promise<BankRefOut
     // cannot tell: look under the lock
   }
 
-  const outcome = await lock.run(ctx, async (locked) => {
-    // Re-read under the lock: what was read above may be out of date by now.
-    const state = await getCashIsaState(locked);
-    if (state.removed || !state.refs?.length) return null;
-    const found = await findCashIsa(locked, await locked.api.accounts.getAll());
-    return found.account ? syncBankSides(locked, found.account.id, state.refs) : null;
-  });
+  const outcome = await lock.run(ctx, syncCashIsaUnderLock);
   // Remembered only when the look changed nothing, so the next one sees the result of this one.
   // A look that fails every time (a row Wealthfolio refuses) is thereby repeated once an hour.
   lastLook =
-    signature && outcome && outcome.created === 0 && outcome.removed === 0 && outcome.linked === 0
+    signature && outcome && outcome.created === 0 && outcome.removed === 0 && outcome.linked === 0 && outcome.diverted === 0
       ? { signature, at: Date.now() }
       : null;
   return outcome;
+}
+
+/**
+ * The look of {@link syncCashIsaFromBank} itself, for a caller that already holds the sync lock (a
+ * sync, which must not take it again): `locked` is the guarded ctx. Reads everything again, since what
+ * was read before the lock may be out of date. Null when there is nothing to look for.
+ */
+export async function syncCashIsaUnderLock(locked: AddonContext): Promise<BankRefOutcome | null> {
+  const state = await getCashIsaState(locked);
+  if (state.removed || !state.refs?.length) return null;
+  const found = await findCashIsa(locked, await locked.api.accounts.getAll());
+  return found.account ? syncBankSides(locked, found.account.id, state.refs) : null;
+}
+
+/** The Cash ISA's bank references in use: none when no reference is saved, the Cash ISA was removed or has no account. */
+export async function activeCashIsaRefs(ctx: AddonContext): Promise<string[]> {
+  const { refs, removed } = await getCashIsaState(ctx);
+  if (removed || !refs?.length) return [];
+  return (await findCashIsa(ctx, await ctx.api.accounts.getAll())).account ? refs : [];
 }
 
 /** Whether `account` is the Cash account this add-on created for the Cash ISA. */

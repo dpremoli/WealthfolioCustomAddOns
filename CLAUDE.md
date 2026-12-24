@@ -82,9 +82,13 @@ Installing a released add-on into the user's own Wealthfolio is `pnpm install:li
 - Uninstalling through the API deletes the add-on's saved storage (an importer's ledger, say): never
   uninstall to update.
 
-Check before pushing: `pnpm check` (type-check, tests, tooling tests, `check:classes`, build, then
-`check:rules`, which reads the built `dist/addon.js` files). A separate
-workflow, `host.yml`, runs `pnpm test:host` on pull requests, weekly on the newest image, and by hand on
+The full checks run on GitHub, not on the NAS: `ci.yml` runs everything `pnpm check` does (type-check,
+tests, tooling tests, `check:classes`, build, then `check:rules`, which reads the built `dist/addon.js`
+files). Locally, run only the tests for what you changed (`pnpm --filter <package> exec vitest run <file>`)
+and `pnpm --filter <package> type-check`, then push and watch CI. Don't run `pnpm check`, `pnpm test` or
+`pnpm test:host` on the NAS: it has no swap, and on 2026-12-23 three sessions' full runs at once froze it
+for over an hour. Off GitHub Actions, Vitest runs at most 2 files at a time (`tooling/vitest.shared.ts`).
+A separate workflow, `host.yml`, runs `pnpm test:host` on pull requests, weekly on the newest image, and by hand on
 any version: the add-ons' host calls on a real, throwaway Wealthfolio in Docker (`packages/host-e2e`; it
 refuses to touch one that has data). The image is pinned in
 `packages/host-e2e/src/host-image.ts`: to move to a newer Wealthfolio, change both the version and the

@@ -15,7 +15,9 @@ specs in `packages/host-e2e/src`. Judge every rule in the two documents that non
 Run `/impeccable audit` on the changed files, then judge them inline against
 `.claude/skills/impeccable/reference/critique-rubric.md`. Don't run `critique`: it starts its own agents and
 asks the user questions.
-Look at the screenshots in `packages/host-e2e/test-results/screens/` (from `pnpm test:host`), or say there
-were none.
+Look at the screenshots from this branch's latest Host run on GitHub: `gh run list -w host.yml -b <branch>`,
+then `gh run download <id> -n host-test-results` (they are under `screens/`). Before a PR exists, push the
+branch and start one with `gh workflow run host.yml --ref <branch>`. Don't run `pnpm test:host` on the NAS.
+If there is no run, say there were no screenshots.
 Each finding: file and line, what the user sees, the rule it breaks, and a severity (blocker, major or minor).
 When rechecking fixes, say for each earlier finding whether it is closed.

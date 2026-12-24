@@ -33,9 +33,10 @@ agree it with that session or the user first.
 | 5 Review | ship-code-reviewer (opus), and ship-design-reviewer (opus) if a page, component or its text changed; start them together | the diff, the plan | findings, each with a severity | — (no blockers or majors: skip 6) |
 | 6 Fix | ship-coder (sonnet) | the blockers and majors | fixes; the reviewer who found them checks them | two rounds of 5 and 6 leave a blocker or major |
 
-**7. Check locally.** `pnpm check` (it ends with `pnpm check:rules`; over 5 minutes on a slow machine: run it in the
-background). Also `pnpm test:host` if pages or host calls changed and Docker is available; if not, say
-CI will run it. On a failure, go to 6 with the failure as the finding.
+**7. Check what changed.** Only the tests for the files you changed (`pnpm --filter <package> exec vitest run
+<file>`) and `pnpm --filter <package> type-check`. The full suite (`ci.yml`) and the host tests (`host.yml`) run
+on GitHub in step 8: never run `pnpm check`, `pnpm test` or `pnpm test:host` on the NAS (no swap; parallel
+full runs froze it on 2026-12-23). On a failure, go to 6 with the failure as the finding.
 
 **8. Push and watch.** Merge `origin/main` in if it moved, and repeat 7. Push, open the PR, run
 `gh pr checks <n> --watch`; right after the PR opens it may find no checks yet: wait a few seconds and try

@@ -91,3 +91,4 @@ export {
   trading212Refs,
 } from "./move-match";
 export { startBackgroundChecks, type BackgroundChecksOptions } from "./scheduler";
+export { isConnectionLost, withRetries } from "./connection";

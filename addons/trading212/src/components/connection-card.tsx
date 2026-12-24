@@ -142,6 +142,15 @@ function ResultProblem({ result }: { result: SyncResult }) {
 }
 
 function VerificationBadge({ v }: { v: NonNullable<ConnectionSyncState["verification"]> }) {
+  // Saved before the check ran: it holds no differences to show, so it must not read as a mismatch.
+  if (v.pending) {
+    return (
+      <Badge variant="secondary" className="gap-1">
+        <Icons.Info size={12} weight="duotone" aria-hidden="true" />
+        Not checked against Trading 212 yet
+      </Badge>
+    );
+  }
   const badge = v.ok ? (
     <Badge variant="success" className="gap-1">
       <Icons.CheckCircle size={12} weight="duotone" aria-hidden="true" />

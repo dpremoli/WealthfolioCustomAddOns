@@ -94,7 +94,20 @@ export POST 1/30s, export list 1/min). The kit's `brokeredRequest` waits out a `
 times) using `retry-after` or `x-ratelimit-reset`, and retries transient transport errors with
 backoff; policy errors from the host ("not approved", "too large", secret problems) are not
 retried. A first sync over a long history can therefore take a while. Timeouts: 30 s for JSON
-endpoints, 60 s for export endpoints and the CSV download.
+endpoints, 60 s for export endpoints and the CSV download. The limits are **per account**, not per API
+key: two connections for the same Trading 212 account share them (and its card account).
+
+**Waiting for an export.** `startExport` POSTs without waiting for the report and returns its id with the
+moment Trading 212 answered (`acceptedAt`); a no-op `catch` on the promise keeps a request nobody collects
+from being an unhandled rejection. `runExport` (`opts.requested`) first checks at the later of 20 s after
+`acceptedAt` and the moment the list limit resets, then each time the last list answer's `x-ratelimit-reset`
+says it resets, plus 1.5 s, never more than 65 s apart (also the wait when there is no usable header; the kit's
+`retryDelayMs` reads the headers, as for a `429`). Trading 212 refuses a sooner check, so there is never more
+than one a minute. The 10 minutes it waits start when collecting starts, not at the request, and there is
+always at least one check. A request lost on the connection (not answered with an `HttpError`) is made again
+for the same window at collection. The first multi-year backfill (the TRANSACTIONS backfill and the first card
+walk) keeps its order of requests, including the reuse of finished and in-flight reports; only the moment of
+its checks changed.
 
 **The 2 MB response cap and export window splitting.** A one-year CSV for an active trader can
 exceed 2 MB. `Trading212Client.runExport` catches the host's "too large" error, **splits the
@@ -118,12 +131,15 @@ request the next page; a `null` `nextPagePath` ends the loop.
 
 `syncAll()` loads the shared settings + the connections list, builds **one shared**
 `SymbolResolver` from the cached symbol map, then syncs the connections **side by side**
-(Trading 212 rate-limits per API key, and each connection has its own; the resolver shares a
+(Trading 212 rate-limits per account, not per key, and each connection is its own account; the resolver shares a
 lookup already in flight). Each connection is synced by `syncOne()`; one failing key is caught
 and reported per account without aborting the rest. Afterwards each Transactions-mode account's
 deposits and withdrawals are linked with the bank side of the move (kit `linkMovesBetween`, bank
 rows whose payee is Trading 212 or one of the user's Trading 212 account numbers), one account at
 a time, and the symbol cache is written **once**.
+
+Every host call of a sync goes through `withRetries` (kit `connection.ts`, below): `runSyncAll` wraps
+its context once, so all accounts share one budget of repeats.
 
 `syncOne(ctx, settings, conn, resolver)`:
 
@@ -175,6 +191,52 @@ a time, and the symbol cache is written **once**.
    newest-first from that instant; a full backfill uses the instant it first started,
    persisted as `backfillStartedAt` so a resumed backfill leaves no gap). Return a `SyncResult` tagged with the
    connection/account.
+
+### A dropped connection (`connection.ts`, `importer.ts`)
+
+A host call can fail because the connection to Wealthfolio's server dropped (a suspended laptop, a
+flaky network): `isConnectionLost` recognises it by an error **without a `code`** whose **whole message**
+is one of a short list ("Failed to fetch", "Load failed", "signal timed out", …). Whole messages,
+because before 3.14 server text reaches the add-on word for word and the host has texts that start with
+"Failed to fetch …"; 3.14 attaches a `code` to every error the server answered. A timeout counts too: the
+server's own limits are always shorter than the browser's, so a browser timeout means the answer was lost.
+
+`withRetries(ctx)` returns a context whose calls are repeated after such an error. One call is one
+budget, shared by everything made through it: 120 s of waiting (calls other than `storage` stop at 90 s,
+which keeps 30 s for saving the results), in steps of 1, 2, 4, 8, then 15 s, counted per call. Calls that
+fail together share one wait (`getImportedRefs` reads 32 keys at once); a wait is charged its real
+length (never less than asked for, at most 60 s), so a throttled background tab stays inside the budget
+and a clock set back hands nothing back; the budget starts again when a call fails for the first time more
+than 5 minutes after the last wait (a call whose own attempts are slow does not start it again); a call
+that timed out is repeated once only.
+
+This is the budget for calls to **Wealthfolio**, about 90 s in total. Requests to **Trading 212** are not
+part of it: `brokeredRequest` repeats a transport error three times, after 2, 4 and 8 s, so a lost
+connection there is tried for about 14 s before the sync fails.
+`runSyncAll` makes one budget for the sync, and `useSync` another one for saving the activity feed. The
+pages and `use-config.ts` do not wrap: nested wrappers would multiply the retries, and a failed save in
+Settings should show at once. In the sandbox `ctx.api` is a callable Proxy that cannot be spread or
+listed, so the wrappers are made with `Object.create` and everything not wrapped falls through.
+
+| Call | After a lost connection |
+| --- | --- |
+| `accounts.getAll`; `activities.getAll`, `checkImport`, `getTransferPair`; `exchangeRates.getAll`; `market.searchTicker`; `portfolio.getHoldings`; `spending.getCategories`, `getRules` | Repeated (reads) |
+| `storage.get`, `set`, `delete` | Repeated with the same arguments |
+| `snapshots.save` | Repeated: same account, same holdings, dated the day it is saved |
+| `network.request` | Not wrapped: `brokeredRequest` already retries it |
+| `activities.import` | **Never sent again.** The importer reads the account and records only the rows it now holds more of than before the call (`settleByReading`, strict); if any row is missing it reads again after 1 s and after 3 s more (the host finishes a queued write after the client is gone), and only then throws, so nothing is recorded, the watermark stays and the next sync counts what the account holds |
+| `checkImport` | Throws at once (it is not a refusal of any row, so the call is not halved) |
+| `saveMany`, `linkTransfer`, `unlinkTransfer`, `accounts.create`, `spending.saveRule`, `rerunRules`, anything else | Never repeated by the wrapper. The existing handling stays: caught and logged, or the account fails and the next sync looks again |
+
+Strict settling does not accept "the account held a row like it before": a new row identical to an old
+one would be recorded as imported and never imported again. It cannot tell two writers apart: a second
+writer adding an identical row to the same account in that moment (or two syncs of one account at once,
+which a lock between tabs does not cover) would make an unsaved row look stored. The refused-rows list is
+not used for these rows: it keeps 300 entries and a call can carry 1,000.
+
+An import the server **answers** with an error (a 5xx from the server or a gateway) is a different case:
+it is not a lost connection, so the importer halves the batch and sends it again as it always did. If the
+server had stored part of the batch before it failed, the halves can add rows twice; that is not changed here.
 
 ### Tracking modes (HOLDINGS vs TRANSACTIONS)
 
@@ -365,7 +427,19 @@ isolated so it can be wired to a real categories API if one ships.
 Because card data is **CSV-only** (the JSON `/transactions` feed has no card type), the card
 pipeline runs on its own watermark (`ConnectionSyncState.cardLastSync`): the first sync
 backfills card history via the windowed CSV export, and incremental syncs top it up with a
-recent window (`fetchCardActivities`, deduped via `importedRefs`). The card account is an
+recent window (`fetchCardActivities`, deduped via `importedRefs`). `startCardRefresh` decides at the **start** of
+a sync, once, whether a refresh is due (the 3 h rule) and, for a top-up, asks Trading 212 for the
+export then (before `syncHoldings`, or right after `getSyncState` for an incremental TRANSACTIONS sync);
+the card step reads it after the rest of the account is synced. A top-up window starts at the beginning of the
+previous UTC day before the watermark, not at the watermark: the importer matches a card row to the account's by
+day, type, amount and currency, and counts the recorded rows of the window first, so a second identical purchase
+the same day is only seen as new if the first is in the window as well. Rows seen again are recognised
+through the ledger and not imported again. The instant taken just before the request is
+the end of the newest window and the new `cardLastSync`, in the first card walk too, so nothing in between
+falls into a gap. `cardLastSync` is written only by the card step, so an account that fails in its main
+part leaves it alone, and the export it asked for stays unread in Trading 212's list. A request answered with
+an error leaves card history open for the next sync; one lost on the connection is made again at
+collection. The first multi-year card walk is not asked for ahead. The card account is an
 independent CASH activity account, so extraction works in **both** modes: TRANSACTIONS full
 backfills route card rows inline through the shared CSV loop, while HOLDINGS syncs (and
 incremental TRANSACTIONS syncs) import them via `syncCardAccount` alongside the positions
@@ -594,6 +668,21 @@ versions must match or packaging refuses. The bundle imports only host-provided 
 - **Trade charges**: `Charge amount`, `Currency conversion fee`, `Stamp duty reserve tax` and
   `French transaction tax` go into `fee`; any other charge column would make Wealthfolio's derived
   total differ from Trading 212's.
+- **Two connections for the same Trading 212 account** syncing side by side share its rate limits
+  and its card account. That was possible before this change too, and a lock between tabs does not cover it.
+  It is also a second writer for the strict settling after a lost `import` (see above).
+- **Identical card purchases on the boundary day between two one-year windows** of a full backfill can still
+  be taken for one: the windows are read one after the other, and the second does not hold the first's rows
+  of that day. This is older than this change, which only widens the window of a later top-up.
+- **An import answered with a 5xx** is halved and sent again (see "A dropped connection"). Only a
+  connection the browser reports as lost is settled by reading the account; a gateway error after the
+  server stored some rows can still save those rows twice.
+- **A card row lost before 2.8.2** (a second identical purchase the same day, after a refresh in between)
+  is in the ledger although the account never held it, so the wider window does not bring it back. A
+  Reset (which forgets the ledger) should, and was not tried; adding it by hand does.
+- **A long outage** (more than about 90 s in total) still fails the account; its result is saved if the
+  connection returns within the last 30 s of the budget. A failed account shows 0 imported even if some
+  rows were saved.
 - **History depth**: bounded by what Trading 212's history endpoints return; there is
   no separate backfill of pre-API-era data via these endpoints.
 

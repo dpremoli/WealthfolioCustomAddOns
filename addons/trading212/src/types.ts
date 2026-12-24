@@ -92,6 +92,8 @@ export interface ConnectionSyncState {
     positions: number;
     checkedAt: string;
     settled: boolean;
+    /** A check saved before it ran; see `Verification.pending`. */
+    pending?: boolean;
   } | null;
 }
 
@@ -248,7 +250,7 @@ export interface SyncResult {
   // ISO timestamp the sync finished at (set whether it succeeded or errored).
   finishedAt?: string;
   // Comparison with Trading 212's positions and cash, when this sync made one.
-  verification?: { ok: boolean; mismatches: string[]; positions: number; checkedAt: string; settled: boolean };
+  verification?: { ok: boolean; mismatches: string[]; positions: number; checkedAt: string; settled: boolean; pending?: boolean };
 }
 
 export interface MultiSyncResult {

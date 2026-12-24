@@ -45,7 +45,8 @@ const modeLabel = (m: T212TrackingMode) => (m === "HOLDINGS" ? "Holdings" : "Tra
 
 export default function DashboardPage({ ctx }: AddonPageProps) {
   const queryClient = useQueryClient();
-  const { isSyncing, results, error, progress, steps, syncAll } = useSync(ctx, { restore: true });
+  const { isSyncing, isBusy, results, error, errorIsBusy, previousError, progress, steps, syncAll } =
+    useSync(ctx, { restore: true });
   const [migrated, setMigrated] = useState(false);
   const [pendingDrifts, setPendingDrifts] = useState<ModeDrift[]>([]);
 
@@ -85,7 +86,9 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
   const connected = (connections?.length ?? 0) > 0;
   const needCredentials = (connections ?? []).filter((c) => c.needsCredentials);
   const syncable = (connections ?? []).some((c) => !c.needsCredentials);
-  const canSync = connected && syncable && !isSyncing;
+  const canSync = connected && syncable && !isBusy;
+  // A refusal never hides what was on screen: the error from before it stays, with the notice.
+  const failure = errorIsBusy ? previousError : error;
   const resultFor = (id: string): SyncResult | undefined =>
     results?.perAccount.find((r) => r.connectionId === id);
 
@@ -174,15 +177,21 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
               Settings
             </Button>
             <Button className="flex-1 sm:flex-none" onClick={handleSync} disabled={!canSync}>
-              <Icons.Refresh size={16} className={`me-1 ${isSyncing ? "animate-spin" : ""}`} weight="duotone" aria-hidden="true" />
-              {isSyncing ? "Syncing…" : "Sync now"}
+              <Icons.Refresh size={16} className={`me-1 ${isSyncing || isBusy ? "animate-spin" : ""}`} weight="duotone" aria-hidden="true" />
+              {isSyncing ? "Syncing…" : isBusy ? "Busy…" : "Sync now"}
             </Button>
           </>
         }
       >
-        {error && (
-          <AlertFeedback variant="error" title="Sync failed">
+        {error && errorIsBusy && (
+          <Notice tone="info" role="status">
             {error}
+          </Notice>
+        )}
+
+        {failure && (
+          <AlertFeedback variant="error" title="Sync failed">
+            {failure}
           </AlertFeedback>
         )}
 

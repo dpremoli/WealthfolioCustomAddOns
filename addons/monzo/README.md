@@ -176,9 +176,11 @@ link that did not come from your own Connect click is rejected.
   the ledger and removes the tag.)
 - A transaction that is still **pending** when you sync is not lost: the next sync starts
   from the oldest recent pending transaction, so it is picked up once it settles.
-- Only one sync or CSV import runs at a time, even across pages: while one is running, the
-  dashboard's **Sync now** and the CSV page's **Import** are disabled, and the dashboard shows
-  the result when it finishes.
+- Only one sync or import runs at a time, across tabs and devices. A second one is refused and says so.
+- If a tab was closed during a sync, the next try may be refused. Try again 3 minutes later.
+- After updating the add-on, reload every open Wealthfolio tab.
+- Within one tab, the dashboard's **Sync now** and the CSV page's **Import** are disabled while one
+  runs, and the dashboard shows the result when it finishes.
 - The dashboard keeps the result and step list of the last successful sync, so it is still
   there after you leave the page or restart Wealthfolio. Disconnecting and **Reset sync
   history** clear it.
@@ -368,7 +370,7 @@ Only rows near the sync boundary could be affected, and only if Monzo returns th
 | Only about 30 days imported | You synced with a version before 2.4.0, which fetched just the last 30 days on a first sync or after a reset. Upgrade to 2.4.0: its first sync re-checks the last 90 days. |
 | A salary or a friend's repayment is filed under a spending category (Education, Rideshare & Taxi, …) | Monzo's own rules only touch withdrawals and refund credits, and its Income rule outranks Wealthfolio's merchant presets. Wealthfolio's own **preset** merchant rules (for instance an Education rule matching a word like "University", or a Rideshare one) are outside the add-on's control, and if one is not limited to withdrawals it can still apply to a deposit whose comment contains such a word. Edit or delete that preset in **Settings → Spending → Rules**, or set the category by hand; categories you set by hand are never overwritten. Rows that were already categorised are not re-run, so fix those once by hand. |
 | "N rows are refused by Wealthfolio" | Wealthfolio answers "OK" even when it refuses a row. The sync still moves on (so it never re-reads history, and Monzo's 90-day limit cannot lose the row): the refused rows wait in a small list of their own with Wealthfolio's reason and how often it refused them, the log lists them, and every sync (or CSV import) sends them again first. The error stays until Wealthfolio stores them. **Reset** forgets the list. |
-| "A sync or import is already running" | Only one sync or CSV import runs at a time. Wait for the running one to finish. |
+| "A sync or import is already running in another tab or on another device" | Only one sync or import runs at a time. Try again in 3 minutes. |
 | "Account mapping is out of date" | A mapped Wealthfolio account was deleted. Open Settings to re-create and re-map it. |
 
 ## Security

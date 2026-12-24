@@ -41,6 +41,10 @@ Sandbox rules that bite:
   watermark: move the watermark on and keep the row in the kit's `refused-rows` store (own storage
   key per connection: row, host reason, attempts), retry it at the start of every sync, remove it once
   stored, and keep the sync error while the list is not empty.
+- Every writer of activities (a sync, a CSV import, a background step) runs under the add-on's sync lock
+  (`createSyncLock` in the kit; Monzo `lib/busy.ts`, Trading 212 `lib/sync-lock.ts`) and uses the guarded ctx
+  it hands over, never the raw one: two tabs or devices must not both write. Never take the lock from inside
+  a locked run, it refuses itself.
 - One storage value is capped at ~244 KB ("too large to sync across devices"): never keep a list
   that grows with the user's history (imported ids, logs) in a single key. Shard it, or cap it.
 - Manifest `permissions` must cover every `ctx.api.<category>.<fn>` the bundle calls.

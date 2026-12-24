@@ -16,7 +16,7 @@ import {
 } from "@wealthfolio/ui";
 import { useEffect, useId, useRef, useState } from "react";
 import type { Account, AddonContext } from "@wealthfolio/addon-sdk";
-import { addonRoute, type AddonPageProps } from "@wf-addons/kit";
+import { SyncBusyError, actionRefusalText, addonRoute, type AddonPageProps } from "@wf-addons/kit";
 import {
   Choice,
   LastSynced,
@@ -42,7 +42,7 @@ import {
   randomId,
   kindLabel,
   removeConnection,
-  resetSyncState,
+  resetConnectionSyncState,
   saveCredentials,
   setSettings,
   verifyCredentials,
@@ -96,6 +96,12 @@ function ConnectionRow({
 }) {
   const queryClient = useQueryClient();
   const [resetDone, setResetDone] = useState(false);
+  // The lock said no to a reset or a removal: information. Refused outright, nothing was done; stopped
+  // partway (reason "lost"), some of it was, and pressing the button again finishes it.
+  const [busyNote, setBusyNote] = useState<{ title: string; text: string } | null>(null);
+  // Both take 2 s or more (the lock settles first): a second press must not be possible meanwhile.
+  const [removing, setRemoving] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [editing, setEditing] = useState(!!conn.needsCredentials);
   const { data: accounts } = useAccounts(ctx);
   const account = linkedAccount(accounts, conn.accountId);
@@ -107,12 +113,36 @@ function ConnectionRow({
   const name = account?.name ?? conn.name;
 
   async function remove() {
-    await removeConnection(ctx, conn.id);
+    setBusyNote(null);
+    setRemoving(true);
+    try {
+      await removeConnection(ctx, conn.id);
+    } catch (err) {
+      if (!(err instanceof SyncBusyError)) throw err;
+      setBusyNote({ title: "Not removed", text: actionRefusalText(err, "Remove") });
+      // Stopped partway: some of it is gone, so show what is left.
+      if (err.reason === "lost") onChanged();
+      return;
+    } finally {
+      setRemoving(false);
+    }
     onChanged();
   }
 
   async function reset() {
-    await resetSyncState(ctx, conn.id);
+    setBusyNote(null);
+    setResetDone(false);
+    setResetting(true);
+    try {
+      await resetConnectionSyncState(ctx, conn.id);
+    } catch (err) {
+      if (!(err instanceof SyncBusyError)) throw err;
+      setBusyNote({ title: "Not reset", text: actionRefusalText(err, "Reset") });
+      if (err.reason === "lost") onChanged();
+      return;
+    } finally {
+      setResetting(false);
+    }
     // Without explicit invalidation the "Last sync" badge keeps showing the old time
     // because every component reads its own copy of the sync state.
     await queryClient.invalidateQueries({ queryKey: ["t212_sync_state_row", conn.id] });
@@ -179,7 +209,7 @@ function ConnectionRow({
             }
             confirmButtonText="Reset"
             confirmButtonVariant="destructive"
-            isPending={false}
+            isPending={resetting}
             handleConfirm={reset}
             button={
               <Button variant="outline" size="sm">
@@ -199,7 +229,7 @@ function ConnectionRow({
             }
             confirmButtonText="Remove"
             confirmButtonVariant="destructive"
-            isPending={false}
+            isPending={removing}
             handleConfirm={remove}
             button={
               <Button variant="outline" size="sm">
@@ -210,6 +240,11 @@ function ConnectionRow({
           />
         </div>
       </div>
+      {busyNote && (
+        <Notice tone="info" role="status" title={busyNote.title}>
+          {busyNote.text}
+        </Notice>
+      )}
       {conn.needsCredentials && (
         <AlertFeedback variant="warning" title="Needs a new API key">
           This account was set up with an old single API key, which Trading 212 no longer accepts.

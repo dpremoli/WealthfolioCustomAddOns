@@ -250,6 +250,12 @@ deposits — both land instead of being merged by Wealthfolio's content-hash dup
 check) — so re-syncing never creates duplicates. Use the
 per-account **Reset** button in Settings to force a full re-scan of that account.
 
+- Only one sync or import runs at a time, across tabs and devices. A second one is refused and says so.
+- If a tab was closed during a sync, the next try may be refused. Try again 3 minutes later.
+- After updating the add-on, reload every open Wealthfolio tab.
+
+Within one tab, **Sync now** and the Cash ISA **Import** are disabled while one runs.
+
 ### Rate limits & the 2 MB response cap
 
 Trading 212 enforces strict per-endpoint limits (instruments 1/50s, history
@@ -365,10 +371,16 @@ never a separate fee.
 
 ---
 
-## Upgrading to 2.8.3
+## Upgrading to 2.8.5
 
-- **The Cash ISA's bank reference can be saved.** In 2.7.0 to 2.8.2 its Save button did nothing, because
+- **The Cash ISA's bank reference can be saved.** In 2.7.0 to 2.8.4 its Save button did nothing, because
   Wealthfolio blocks the kind of form it used. If you entered a reference before, enter it again.
+
+## Upgrading to 2.8.4
+
+- **Only one sync or import runs at a time**, across tabs and devices, so two running at once can no
+  longer store the same activity twice. A second one is refused and says when to try again.
+- Reload Wealthfolio in every open tab after updating: a tab still on the old version doesn't know about this.
 
 ## Upgrading to 2.8.2
 

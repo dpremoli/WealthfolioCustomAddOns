@@ -1,14 +1,21 @@
 /**
  * Two syncs at once against one fake Wealthfolio: two instances of the add-on (two browser tabs, each
  * with its own copy of the module) and one instance started twice (a manual sync during the
- * background one). Nothing makes the second wait for the first, so both read the same empty
- * account. Measured: trades, deposits, dividends and interest are still stored once, but card spending
- * and its funding transfers are stored twice. These tests record that wrong answer (see `knownBug`) and
- * turn red with good news once a lock makes the overlapping run give what one sync gives, whether
- * the lock makes the second sync wait or refuses it.
+ * background one, or the other way round). The lock keeps one claim in add-on storage, which the tabs
+ * share, and an in-tab flag, so one run syncs and the other is refused: trades, deposits, dividends,
+ * interest and card spending are stored once. These tests use the real settle time of the lock (2 s:
+ * it waits that long after writing its claim to see whether another tab wrote one too), so they take
+ * a few seconds each. A claim lost during a run is covered in claim-lost.test.ts.
  */
-import { describe, expect, it, vi } from "vitest";
-import { FakeWealthfolio, knownBug, settleOverlap, tallyStored } from "@wf-addons/kit/testing";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { FakeWealthfolio, settleOverlap, tallyStored, useRealLockSettle } from "@wf-addons/kit/testing";
+
+// The shared setup file turns the lock's wait off so that other tests do not pay for it; these tests want it.
+let restoreSettle: () => void;
+beforeAll(() => {
+  restoreSettle = useRealLockSettle();
+});
+afterAll(() => restoreSettle());
 
 type RunSyncAll = typeof import("./hooks/use-sync").runSyncAll;
 
@@ -200,21 +207,12 @@ function expectNoErrors(result: Awaited<ReturnType<RunSyncAll>>) {
 const reportedErrors = (r: Awaited<ReturnType<RunSyncAll>>) =>
   r.perAccount.flatMap((a) => (a.error ? [a.error] : []));
 
-const FILE = "addons/trading212/src/overlap.test.ts";
-const REASON =
-  "nothing makes the second sync wait for the first (or refuses it), so both store the card spending and its funding transfers, until the add-on has a lock shared between tabs";
 /**
  * Each test loads the add-on's modules several times (`vi.resetModules` and a fresh import for every
  * instance, baseline included) and syncs 109 rows more than once. On a slow or busy machine that outlasts
  * Vitest's default 5 s limit, which failed these tests in a full `pnpm check`, so they get 30 s.
  */
 const SLOW_MODULES_MS = 30_000;
-/**
- * Measured: 50 rows too many, all card spending. A second card account holds the 25 spends again, each with
- * its funding transfer in (25 + 25 rows). Invest holds its 25 transfers out once and nothing is stored twice
- * in one account, so there are no duplicate keys. Trades, deposits, dividends and interest are stored once.
- */
-const WRONG = { rows: 159, duplicateKeys: 0 };
 const RIGHT = { rows: ONE_SYNC, duplicateKeys: 0 };
 
 /**
@@ -246,32 +244,54 @@ describe("the Trading 212 mock", () => {
 
 describe("overlapping syncs", () => {
   it(
-    "two instances at once store the card spending twice",
+    "two instances at once: one syncs, the other is refused, and every row is stored once",
     { timeout: SLOW_MODULES_MS },
     async () => {
-      await knownBug(`${FILE}#two instances at once`, REASON, async () => {
-        await expectSequentialBaseline([await newInstance(), await newInstance()]);
+      await expectSequentialBaseline([await newInstance(), await newInstance()]);
 
-        const host = newHost();
-        const [a, b] = [await newInstance(), await newInstance()];
-        await settleOverlap([a(host.ctx, {}), b(host.ctx, {})], reportedErrors);
-        return { actual: tallyStored(host), today: WRONG, correct: RIGHT };
-      });
+      const host = newHost();
+      const [a, b] = [await newInstance(), await newInstance()];
+      const outcome = await settleOverlap([a(host.ctx, {}), b(host.ctx, {})], reportedErrors);
+      expect(outcome).toEqual({ succeeded: 1, refused: 1 });
+      expect(tallyStored(host)).toEqual(RIGHT);
+      expect(host.accounts.length, "the two accounts and one card account").toBe(3);
     }
   );
 
   it(
-    "one instance started twice (manual plus background) stores the card spending twice",
+    "a background sync during a manual one is refused, and every row is stored once",
     { timeout: SLOW_MODULES_MS },
     async () => {
-      await knownBug(`${FILE}#one instance started twice`, REASON, async () => {
-        const one = await newInstance();
-        await expectSequentialBaseline([one, one]);
+      const one = await newInstance();
+      await expectSequentialBaseline([one, one]);
 
-        const host = newHost();
-        await settleOverlap([one(host.ctx, {}), one(host.ctx, {})], reportedErrors);
-        return { actual: tallyStored(host), today: WRONG, correct: RIGHT };
-      });
+      const host = newHost();
+      const manual = one(host.ctx, {});
+      const background = one(host.ctx, { onlyConnectionIds: new Set(["inv", "isa"]) });
+      const [m, bg] = await Promise.allSettled([manual, background]);
+      expect(m!.status, "the manual sync ran").toBe("fulfilled");
+      expect(bg).toMatchObject({ status: "rejected", reason: { name: "SyncBusyError" } });
+      expect(tallyStored(host)).toEqual(RIGHT);
+      expect(host.accounts.length).toBe(3);
+    }
+  );
+
+  it(
+    "a manual sync during a background one is refused, and every row is stored once",
+    { timeout: SLOW_MODULES_MS },
+    async () => {
+      const one = await newInstance();
+      const host = newHost();
+      const background = one(host.ctx, { onlyConnectionIds: new Set(["inv", "isa"]) });
+      const manual = one(host.ctx, {});
+      const [bg, m] = await Promise.allSettled([background, manual]);
+      expect(bg!.status, "the background sync ran").toBe("fulfilled");
+      expect(m).toMatchObject({ status: "rejected", reason: { name: "SyncBusyError" } });
+      expect(tallyStored(host)).toEqual(RIGHT);
+      expect(host.accounts.length).toBe(3);
+      // And once it is over, the lock is free again: nothing is added, nothing is refused.
+      expectNoErrors(await one(host.ctx, {}));
+      expect(tallyStored(host)).toEqual(RIGHT);
     }
   );
 });

@@ -59,7 +59,7 @@ import {
   mapTransactionToActivity,
   tallyByCategory,
 } from "./mapper";
-import { publishProgress, runExclusive } from "./busy";
+import { publishProgress, runExclusive, startLive } from "./busy";
 import { MonzoClient, isHistoryRefusal } from "./monzo-client";
 import { accountTypeIssueText, accountTypeIssues } from "./accounts";
 import { ensureMigrated } from "./migrate";
@@ -326,21 +326,24 @@ function oldestNote(txs: MonzoTransaction[]): string {
 
 /**
  * Fetch -> filter -> reconcile -> import for every mapped Monzo account. Only one sync or
- * CSV import runs at a time (see `runExclusive`); `afterwards` runs inside that exclusive
- * section once the sync succeeded (the hook saves the dashboard's view there, so a page that
- * sees the run finish finds it saved).
+ * CSV import runs at a time, in any tab or on any device (see `runExclusive`), and everything
+ * inside uses the guarded ctx the lock hands over. `afterwards` runs inside that exclusive
+ * section once the sync succeeded and gets that guarded ctx (the hook saves the dashboard's view
+ * there, so a page that sees the run finish finds it saved). A refused or stopped run rejects
+ * with the kit's `SyncBusyError`.
  */
 export function runSync(
   ctx: AddonContext,
   onProgress: SyncProgressHandler = () => {},
-  afterwards: (result: SyncResult) => Promise<void> = async () => {}
+  afterwards: (result: SyncResult, locked: AddonContext) => Promise<void> = async () => {}
 ): Promise<SyncResult> {
-  return runExclusive(async () => {
-    const result = await syncAll(ctx, (p) => {
+  return runExclusive(ctx, async (locked) => {
+    startLive();
+    const result = await syncAll(locked, (p) => {
       publishProgress(p);
       onProgress(p);
     });
-    await afterwards(result);
+    await afterwards(result, locked);
     return result;
   });
 }
@@ -639,9 +642,13 @@ export async function loadLastSyncView(ctx: AddonContext): Promise<LastSyncView 
  * and the last result, whose log would describe a watermark that no longer exists.
  */
 export async function resetSyncHistory(ctx: AddonContext): Promise<void> {
-  const store = jsonStore(ctx.api.storage);
-  await store.delete(KEY_LAST_SYNC);
-  await store.delete(KEY_LAST_RESULT);
-  // The rows it holds are as old as the watermark: the next sync is a full one and finds them.
-  await store.delete(KEY_REFUSED);
+  // Under the lock, so a running sync cannot save its watermark over this. Called from the UI only:
+  // inside a locked run it would refuse itself. Rejects with a `SyncBusyError` while one runs.
+  await runExclusive(ctx, async (locked) => {
+    const store = jsonStore(locked.api.storage);
+    await store.delete(KEY_LAST_SYNC);
+    await store.delete(KEY_LAST_RESULT);
+    // The rows it holds are as old as the watermark: the next sync is a full one and finds them.
+    await store.delete(KEY_REFUSED);
+  });
 }

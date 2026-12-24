@@ -66,8 +66,9 @@ export interface CsvImportOptions {
  * Imports the files one after another, never in parallel: `importNew` reads and rewrites one
  * shared ledger in add-on storage, so concurrent calls would lose entries. A file that fails
  * reports its error and does not stop the rest; files with no account or nothing to import
- * are skipped (and absent from the result). Never overlaps a sync or another import: that
- * rejects with a message saying so.
+ * are skipped (and absent from the result). Never overlaps a sync or another import, in this tab or
+ * another: that rejects with a `SyncBusyError`. Everything inside uses the guarded ctx the lock hands
+ * over, and a run whose claim was lost rejects with it even though a file's error is caught here.
  */
 export async function importCsvFiles(
   ctx: AddonContext,
@@ -76,7 +77,7 @@ export async function importCsvFiles(
   onProgress: (name: string, index: number, total: number) => void = () => {},
   options: CsvImportOptions = {},
 ): Promise<CsvImportOutcome[]> {
-  return runExclusive(() => importFiles(ctx, files, categoryLabels, onProgress, options));
+  return runExclusive(ctx, (locked) => importFiles(locked, files, categoryLabels, onProgress, options));
 }
 
 async function importFiles(

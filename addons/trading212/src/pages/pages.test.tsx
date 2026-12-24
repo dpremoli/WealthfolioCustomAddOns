@@ -1,9 +1,11 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
+import { act, render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AddonContext, AddonRouteLocation } from "@wealthfolio/addon-sdk";
 import DashboardPage from "./dashboard-page";
 import SettingsPage from "./settings-page";
+import { CashIsaImport } from "../components/cash-isa-import";
+import { lock } from "../lib/sync-lock";
 
 function makeCtx(
   opts: { secrets?: [string, string][]; storage?: [string, string][]; accounts?: Record<string, unknown>[] } = {},
@@ -385,6 +387,114 @@ describe("pages (smoke)", () => {
     const tab = screen.getByRole("tab", { name: "Log" });
     expect(tab.hasAttribute("disabled") || tab.getAttribute("aria-disabled") === "true").toBe(false);
     expect(screen.getByText(/Cash EUR: Trading 212 1822\.43, Wealthfolio 2400\.95\./)).toBeTruthy();
+  });
+
+  it("dashboard: the Sync button stays disabled after leaving the page and coming back mid-sync", async () => {
+    const { ctx, request } = makeCtx({
+      storage: [
+        ["t212_connections", JSON.stringify([{ id: "c1", name: "T212 Invest", keyIdLast4: "1234", accountId: "acc-1", kind: "invest" }])],
+        ["t212_settings", JSON.stringify({ env: "demo" })],
+        ["t212_sync_c1", JSON.stringify({ lastSync: "2026-01-01T00:00:00.000Z", importedRefs: [] })],
+      ],
+      secrets: [["t212_auth_c1", btoa("kid:sec")]],
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let reached!: () => void;
+    const fetching = new Promise<void>((r) => (reached = r));
+    request.mockImplementation(async () => {
+      reached();
+      await gate;
+      return { status: 200, headers: {}, body: JSON.stringify({ items: [], nextPagePath: null }) };
+    });
+
+    const first = renderPage(DashboardPage, ctx);
+    const button = async () => (await screen.findByRole("button", { name: /Sync now|Syncing|Busy/ })) as HTMLButtonElement;
+    await waitFor(async () => expect((await button()).disabled).toBe(false));
+    fireEvent.click(await button());
+    await fetching;
+    await waitFor(async () => expect((await button()).disabled).toBe(true));
+    first.unmount();
+
+    renderPage(DashboardPage, ctx);
+    await waitFor(async () => expect((await button()).textContent).toMatch(/Syncing/));
+    expect((await button()).disabled, "a new page knows the sync is still running").toBe(true);
+
+    release();
+    await waitFor(async () => expect((await button()).disabled).toBe(false));
+  });
+
+  it("dashboard: the Sync button says Busy while something other than a sync holds the lock", async () => {
+    const { ctx } = makeCtx();
+    let release!: () => void;
+    renderPage(DashboardPage, ctx);
+    await screen.findByRole("button", { name: /Sync now/ });
+    const job = lock.run(ctx, () => new Promise<void>((r) => (release = r)));
+    const busy = (await screen.findByRole("button", { name: /Busy/ })) as HTMLButtonElement;
+    expect(busy.disabled).toBe(true);
+    await waitFor(() => expect(release).toBeDefined());
+    release();
+    await job;
+    expect(await screen.findByRole("button", { name: /Sync now/ })).toBeTruthy();
+  });
+
+  it("cash isa import: the Import button is disabled while a sync holds the lock in this tab, and a refusal is a calm status notice", async () => {
+    const { ctx } = makeCtx();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(
+      <QueryClientProvider client={client}>
+        <CashIsaImport ctx={ctx} />
+      </QueryClientProvider>,
+    );
+    const csv = [
+      "Action,Time (UTC),Notes,ID,Total,Currency (Total)",
+      "Deposit,2026-01-05 09:00:00+00:00,Bank Transfer,9f1c2d3e-0000-4000-8000-000000000001,50.00,GBP",
+    ].join("\n");
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = Object.assign(new File([csv], "isa.csv"), { text: async () => csv }); // jsdom's File has no text()
+    fireEvent.change(input, { target: { files: [file] } });
+    const button = async () => (await screen.findByRole("button", { name: /Import 1 rows/ })) as HTMLButtonElement;
+    await waitFor(async () => expect((await button()).disabled).toBe(false));
+
+    let release!: () => void;
+    let holder!: Promise<void>;
+    act(() => {
+      holder = lock.run(ctx, () => new Promise<void>((r) => (release = r)));
+    });
+    await waitFor(async () => expect((await button()).disabled).toBe(true));
+    await act(async () => {
+      release();
+      await holder;
+    });
+    await waitFor(async () => expect((await button()).disabled).toBe(false));
+
+    // Another tab holds the claim: the click is refused, and the refusal is information.
+    await ctx.api.storage.set("t212_sync_claim", JSON.stringify({ owner: "another-tab", at: Date.now(), n: 1 }));
+    fireEvent.click(await button());
+    const notice = await screen.findByRole("status");
+    expect(notice.textContent).toMatch(/already running in another tab or on another device/);
+    expect(screen.queryByText("Import failed")).toBeNull();
+  });
+
+  it("settings: a Reset refused by the sync lock is a titled, calm notice, and nothing is reset", async () => {
+    const { ctx, storage } = makeCtx({ secrets: V1() });
+    renderPage(SettingsPage, ctx);
+    await waitFor(() => expect(screen.getAllByText("Invest").length).toBeGreaterThan(0));
+    storage.set("t212_sync_c1", JSON.stringify({ lastSync: "2026-01-01T00:00:00.000Z", importedRefs: [] }));
+    let release!: () => void;
+    let holder!: Promise<void>;
+    act(() => {
+      holder = lock.run(ctx, () => new Promise<void>((r) => (release = r)));
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: "Reset" })[0]!);
+    fireEvent.click((await screen.findAllByRole("button", { name: "Reset" })).at(-1)!);
+    await screen.findByText("Not reset");
+    expect(screen.getByText(/already running/)).toBeTruthy();
+    expect(storage.has("t212_sync_c1")).toBe(true);
+    await act(async () => {
+      release();
+      await holder;
+    });
   });
 
   it("dashboard: no card account card while card extraction is off", async () => {

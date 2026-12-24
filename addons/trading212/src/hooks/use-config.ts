@@ -15,6 +15,7 @@ import {
   refusedKey,
   syncKey,
 } from "../constants";
+import { lock } from "../lib/sync-lock";
 import { Trading212Client } from "../lib/t212-client";
 import type {
   AccountSummary,
@@ -89,13 +90,20 @@ export async function updateConnection(
  *  (the SDK has no accounts.delete); the user removes it natively if desired. If its investing
  *  account is already gone, the funding transfers left in its card account are deleted too. */
 export async function removeConnection(ctx: AddonContext, id: string): Promise<void> {
-  const conns = await getConnections(ctx);
-  const conn = conns.find((c) => c.id === id);
-  if (conn?.cardAccountId) await deleteOrphanedFunding(ctx, conn.cardAccountId, conn.accountId);
-  await saveConnections(ctx, conns.filter((c) => c.id !== id));
-  await resetSyncState(ctx, id);
-  await ctx.api.secrets.delete(authSecretKey(id));
-  await ctx.api.secrets.delete(pendingAuthSecretKey(id));
+  // Under the sync lock, with its guarded ctx (it deletes activities, and a running sync would save
+  // the connection and its state again). From the UI only: inside a locked run it would refuse itself.
+  // Rejects with a `SyncBusyError`, and removes nothing, while a sync or import runs.
+  await lock.run(ctx, async (locked) => {
+    const conns = await getConnections(locked);
+    const conn = conns.find((c) => c.id === id);
+    if (conn?.cardAccountId) await deleteOrphanedFunding(locked, conn.cardAccountId, conn.accountId);
+    // The key goes first: a stop partway then leaves a row the user can remove again (it fails to sync,
+    // and Remove works), not an API key nobody lists any more.
+    await locked.api.secrets.delete(authSecretKey(id));
+    await locked.api.secrets.delete(pendingAuthSecretKey(id));
+    await saveConnections(locked, conns.filter((c) => c.id !== id));
+    await resetSyncState(locked, id);
+  });
 }
 
 /**
@@ -505,6 +513,16 @@ export async function addDividendShares(ctx: AddonContext, id: string, entries: 
   if (count(merged) > count(have)) await setSized(ctx, dividendsKey(id), merged);
 }
 
+/**
+ * The UI's reset of one connection's sync state: under the sync lock, so a running sync cannot save
+ * its watermark over it. Rejects with a `SyncBusyError`, and resets nothing, while a sync or import
+ * runs. Never call it inside a locked run (it would refuse itself): there use {@link resetSyncState}.
+ */
+export function resetConnectionSyncState(ctx: AddonContext, id: string): Promise<void> {
+  return lock.run(ctx, (locked) => resetSyncState(locked, id));
+}
+
+/** Deletes what the sync keeps for a connection. Unlocked: for code that already runs under the lock (and tests). */
 export async function resetSyncState(ctx: AddonContext, id: string): Promise<void> {
   await store(ctx).delete(syncKey(id));
   for (const i of allShards()) await store(ctx).delete(refsKey(id, i));

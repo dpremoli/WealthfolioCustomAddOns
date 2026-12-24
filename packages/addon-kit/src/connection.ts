@@ -9,6 +9,7 @@ const DROPPED = [
   "networkerror when attempting to fetch resource.",
   "the network connection was lost.",
   "network connection was lost.",
+  "the internet connection appears to be offline.",
   "network error",
 ];
 // The server's own limit is always shorter than the browser's, so a browser timeout means the answer

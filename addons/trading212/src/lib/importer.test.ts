@@ -147,7 +147,9 @@ describe("ActivityImporter when the connection drops", () => {
     await new ActivityImporter(h.ctx, undefined, { sleep: noWait }).importRows([[same("old")]]);
     dropImportOnce(h, "before");
     // One of the two is the stored row; the other is new and, lost before it was stored, must not count.
-    await expect(new ActivityImporter(h.ctx, undefined, { sleep: noWait }).importRows([[same("old")], [same("new")]])).rejects.toThrow(/not all of them are there yet/);
+    await expect(new ActivityImporter(h.ctx, undefined, { sleep: noWait }).importRows([[same("old")], [same("new")]])).rejects.toThrow(
+      /saving 1 row, and it is not there yet\. The next sync checks again/,
+    );
     expect(h.rows("inv")).toHaveLength(1);
 
     const next = await new ActivityImporter(h.ctx, undefined, { sleep: noWait }).importRows([[same("old")], [same("new")]]);
@@ -252,6 +254,26 @@ describe("ActivityImporter when the connection drops", () => {
       const out = await new ActivityImporter(t.h.ctx, undefined, { sleep: t.sleep }).importRows(rows);
       expect(out.imported).toBe(2);
       expect(t.waits).toEqual([1_000, 3_000]);
+    });
+
+    it("counts a row that was there at the first look together with one that lands later, against what the account held before the call", async () => {
+      const h = host();
+      const real = h.ctx.api.activities.import;
+      let calls = 0;
+      h.ctx.api.activities.import = (async (r: ActivityImport[]) => {
+        if (calls++ > 0) return real(r);
+        await real([r[0]]); // one row is stored before the answer is lost, the other is still queued
+        throw new Error("Failed to fetch");
+      }) as typeof real;
+      const waits: number[] = [];
+      const sleep = async (ms: number) => {
+        waits.push(ms);
+        await real([rows[1][0]]);
+      };
+      const out = await new ActivityImporter(h.ctx, undefined, { sleep }).importRows(rows);
+      expect(out).toMatchObject({ imported: 2, duplicates: 0 });
+      expect(waits).toEqual([1_000]);
+      expect(h.rows("inv")).toHaveLength(2);
     });
 
     it("throws when the rows never land, after waiting 1 s and then 3 s more", async () => {

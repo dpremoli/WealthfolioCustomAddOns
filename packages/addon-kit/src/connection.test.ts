@@ -9,6 +9,7 @@ const DROPPED = [
   "NetworkError when attempting to fetch resource.",
   "The network connection was lost.",
   "Network connection was lost.",
+  "The Internet connection appears to be offline.",
   "network error",
 ];
 const TIMED_OUT = ["signal timed out", "The operation timed out.", "The operation was aborted.", "The user aborted a request."];

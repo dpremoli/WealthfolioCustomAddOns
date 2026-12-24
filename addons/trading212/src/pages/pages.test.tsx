@@ -315,6 +315,27 @@ describe("pages (smoke)", () => {
     expect(screen.queryByText("Sync failed")).toBeNull();
   });
 
+  it("dashboard: a check saved before it ran is shown as not checked yet, with no differences", async () => {
+    const { ctx } = makeCtx({
+      storage: [
+        ["t212_settings", JSON.stringify({ env: "live" })],
+        ["t212_connections", JSON.stringify([{ id: "c1", name: "T212 Invest", keyIdLast4: "ABCD", accountId: "acc-1" }])],
+        [
+          "t212_sync_c1",
+          JSON.stringify({
+            lastSync: "2026-10-24T00:00:00.000Z",
+            verification: { ok: false, settled: false, pending: true, positions: 0, checkedAt: "2026-10-24T00:00:00.000Z", mismatches: [] },
+          }),
+        ],
+      ],
+      secrets: [["t212_auth_c1", btoa("AKIDABCD:s")]],
+    });
+    renderPage(DashboardPage, ctx);
+    await waitFor(() => expect(screen.getByText("Not checked against Trading 212 yet")).toBeTruthy());
+    expect(screen.queryByText(/difference/)).toBeNull();
+    expect(screen.queryByText(/Matches Trading 212/)).toBeNull();
+  });
+
   it("dashboard: after a reload the last sync's result and Log tab are still there", async () => {
     const saved = {
       connectionId: "c1", accountId: "acc-1", accountName: "T212 Invest", imported: 42, duplicates: 3, unresolved: 0,

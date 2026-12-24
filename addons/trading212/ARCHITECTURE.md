@@ -671,6 +671,9 @@ versions must match or packaging refuses. The bundle imports only host-provided 
 - **Two connections for the same Trading 212 account** syncing side by side share its rate limits
   and its card account. That was possible before this change too, and a lock between tabs does not cover it.
   It is also a second writer for the strict settling after a lost `import` (see above).
+- **Identical card purchases on the boundary day between two one-year windows** of a full backfill can still
+  be taken for one: the windows are read one after the other, and the second does not hold the first's rows
+  of that day. This is older than this change, which only widens the window of a later top-up.
 - **An import answered with a 5xx** is halved and sent again (see "A dropped connection"). Only a
   connection the browser reports as lost is settled by reading the account; a gateway error after the
   server stored some rows can still save those rows twice.

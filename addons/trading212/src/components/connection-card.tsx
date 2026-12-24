@@ -146,7 +146,7 @@ function VerificationBadge({ v }: { v: NonNullable<ConnectionSyncState["verifica
   if (v.pending) {
     return (
       <Badge variant="secondary" className="gap-1">
-        <Icons.Clock size={12} weight="duotone" aria-hidden="true" />
+        <Icons.Info size={12} weight="duotone" aria-hidden="true" />
         Not checked against Trading 212 yet
       </Badge>
     );

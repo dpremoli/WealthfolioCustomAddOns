@@ -435,11 +435,11 @@ function startCardRefresh(
   // The windows end now, so the watermark is when this run asked, not when it finished.
   const requestedAt = new Date().toISOString();
   if (!cardLastSync) return { since: null, requestedAt };
+  const from = cardWindowStart(cardLastSync);
   log.push(
-    `Asking Trading 212 for card history since ${cardLastSync.slice(0, 10)}; it is read once the rest of ` +
+    `Asking Trading 212 for card history since ${from.slice(0, 10)}; it is read once the rest of ` +
       "this account is synced.",
   );
-  const from = cardWindowStart(cardLastSync);
   return {
     since: cardLastSync,
     from,
@@ -484,7 +484,7 @@ async function syncCardAccount(
 ): Promise<{ imported: number; duplicates: number; rejected: RejectedRow[] }> {
   if (!refresh) return { imported: 0, duplicates: 0, rejected: [] };
   const importedRefs = await getImportedRefs(ctx, conn.id);
-  const { activities: acts, recorded, complete } = await fetchCardActivities(
+  const { activities: all, recorded, complete } = await fetchCardActivities(
     client,
     resolver,
     mainAccountId,
@@ -495,6 +495,10 @@ async function syncCardAccount(
     onProgress,
   );
 
+  // A row still in the refused list was sent again with this sync's other rows; the export shows it again,
+  // and sending it a second time would count another attempt.
+  const waiting = new Set((await refused.pending()).map((unit) => unit[0]?.id));
+  const acts = all.filter((a) => !a.id || !waiting.has(a.id));
   if (acts.length > 0) onProgress({ phase: "import", message: `Importing ${acts.length} card activities…` });
   const out = await importer.importRows(acts.map((a) => withCardFunding(a, mainAccountId)), undefined, { recorded });
   if (out.accounted.length > 0) await addImportedRefs(ctx, conn.id, out.accounted);
@@ -1136,6 +1140,9 @@ async function syncOne(
       if (backfillComplete) {
         // The JSON fallback fetched everything up to this run's start.
         const watermark = exportFailed ? syncStartedAt : backfillStart;
+        // Saved before the watermark: once that is saved no later sync backfills again, and if storage
+        // is lost between the two, the next sync must still run the check.
+        await setVerification(ctx, conn.id, { ok: false, mismatches: [], positions: 0, checkedAt: new Date().toISOString(), settled: false, pending: true });
         await setLastSync(ctx, conn.id, watermark);
         await setBackfillCheckpoint(ctx, conn.id, null);
         await setBackfillStartedAt(ctx, conn.id, null);
@@ -1143,9 +1150,6 @@ async function syncOne(
         // pipeline backfilled so incremental syncs only fetch a recent top-up window.
         if (cardAccountId) await setCardLastSync(ctx, conn.id, watermark);
         backfillFinished = true;
-        // The watermark is saved, so no later sync backfills again: if a step before the check fails
-        // (a lost connection), this makes the next sync run it.
-        await setVerification(ctx, conn.id, { ok: false, mismatches: [], positions: 0, checkedAt: new Date().toISOString(), settled: false, pending: true });
       } else {
         log.push("Backfill incomplete — next sync resumes from the checkpoint.");
       }
@@ -1327,7 +1331,9 @@ async function verifyAndRepair(
       added = await repairSplits(importer, resolver, accountId, gaps, log, dividends);
     } catch (e) {
       // The result of the check must still be saved: without it nothing would ever check again.
-      log.push(`Could not add the missing split${gaps.length === 1 ? "" : "s"} (${errText(e)}); the next sync checks again.`);
+      const why = errText(e);
+      const again = /next sync checks again/i.test(why) ? "" : `${/[.!?]$/.test(why) ? "" : "."} The next sync checks again.`;
+      log.push(`Could not add the missing split: ${why}${again}`);
     }
     if (added > 0) {
       log.push(`Added ${added} missing split${added === 1 ? "" : "s"}; checking again.`);

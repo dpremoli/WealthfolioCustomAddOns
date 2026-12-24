@@ -641,6 +641,37 @@ describe("splits Trading 212 does not export, against the fake host", () => {
   });
 });
 
+describe("storage lost right after a backfill saved its watermark", () => {
+  it("the check was saved before the watermark, so the next sync runs it", async () => {
+    const { host } = setup();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const storage = (host.ctx.api as any).storage;
+    const real = storage.set;
+    let down = false;
+    let failures = 0;
+    storage.set = async (key: string, value: string) => {
+      if (down) {
+        down = false;
+        failures++;
+        throw new Error("storage is not available");
+      }
+      await real(key, value);
+      if (key === "t212_sync_inv" && failures === 0 && JSON.parse(value).lastSync) down = true;
+    };
+    const first = (await runSyncAll(host.ctx, {})).perAccount.find((r) => r.connectionId === "inv")!;
+    expect(failures).toBe(1);
+    expect(first.error).toBeTruthy();
+    const saved = JSON.parse(host.storage.get("t212_sync_inv")!);
+    expect(saved.lastSync).toBeTruthy();
+    expect(saved.verification).toMatchObject({ ok: false, pending: true });
+
+    storage.set = real;
+    const second = (await runSyncAll(host.ctx, {})).perAccount.find((r) => r.connectionId === "inv")!;
+    expect(second.verification?.ok, second.log.join("\n")).toBe(true);
+    expect(JSON.parse(host.storage.get("t212_sync_inv")!).verification.pending).toBeUndefined();
+  });
+});
+
 describe("a connection lost while the add-on adds a missing split", () => {
   function amazonHost() {
     const host = new FakeWealthfolio(ACCOUNTS, {
@@ -684,7 +715,10 @@ describe("a connection lost while the add-on adds a missing split", () => {
     expect(dropped).toBeGreaterThan(0);
     // The check is saved as not matching, so every later sync looks again.
     expect(savedVerification(host)).toMatchObject({ ok: false });
-    expect(first.log.join("\n")).toMatch(/Could not add the missing split/);
+    // The importer's own message already says the next sync checks again: it is not said twice.
+    expect(first.log).toContain(
+      "Could not add the missing split: The connection dropped while Wealthfolio was saving 1 row, and it is not there yet. The next sync checks again and adds what is missing.",
+    );
     expect(first.log.join("\n")).not.toMatch(/Could not compare with Trading 212/);
     expect(host.rows("acc-inv").filter((r) => r.activityType === "SPLIT")).toHaveLength(0);
 
@@ -694,6 +728,24 @@ describe("a connection lost while the add-on adds a missing split", () => {
     expect(host.rows("acc-inv").filter((r) => r.activityType === "SPLIT")).toHaveLength(1);
     expect(second.verification?.ok, second.log.join("\n")).toBe(true);
     expect(savedVerification(host)).toMatchObject({ ok: true });
+  }, 30_000);
+
+  it("says the next sync checks again when the error does not", async () => {
+    const { host, api } = amazonHost();
+    const realGetAll = api.activities.getAll;
+    const realHoldings = api.portfolio.getHoldings;
+    let failing = false;
+    api.portfolio.getHoldings = async (...args: unknown[]) => {
+      if (args[0] === "acc-inv") failing = true; // the check has read the holdings: the repair reads the account next
+      return realHoldings(...args);
+    };
+    api.activities.getAll = async (...args: unknown[]) => {
+      if (failing && args[0] === "acc-inv") throw Object.assign(new Error("Wealthfolio is busy"), { code: "SERVER_ERROR" });
+      return realGetAll(...args);
+    };
+    const first = (await runSyncAll(host.ctx, {})).perAccount.find((r) => r.connectionId === "inv")!;
+    expect(first.log).toContain("Could not add the missing split: Wealthfolio is busy. The next sync checks again.");
+    expect(savedVerification(host)).toMatchObject({ ok: false });
   }, 30_000);
 });
 

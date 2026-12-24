@@ -569,6 +569,15 @@ describe("Trading212Client — asking early, checking on time", () => {
     expect(csv.split("\n")).toHaveLength(3);
   });
 
+  it("never waits longer than 65 s for the first check, even when the clock was set back after the request", async () => {
+    const s = timedServer({ finishAt: 0 });
+    const requested = s.client.startExport(WINDOW); // accepted at T0
+    await requested;
+    s.clock.t -= 10 * 60_000; // the clock is set back: the first check is 10 minutes and 20 s away
+    await expect(s.client.runExport({ ...WINDOW, requested })).resolves.toBe(CSV);
+    expect(s.sleeps()).toEqual([65_000]);
+  });
+
   it("never waits longer than 65 s for the list limit, even when the clock was set back", async () => {
     const s = timedServer({ finishAt: 0 });
     await s.client.listExports(); // the limit is now 65 s away

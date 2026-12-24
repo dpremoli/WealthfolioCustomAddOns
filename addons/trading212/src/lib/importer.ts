@@ -440,8 +440,8 @@ export class ActivityImporter {
     if (any) this.lastWriteAt = Date.now();
     if (unsaved > 0) {
       throw new Error(
-        `The connection dropped while Wealthfolio was saving ${sent.length} row${sent.length === 1 ? "" : "s"}, and not all of them are there yet. ` +
-          "The next sync checks again and adds what is missing.",
+        `The connection dropped while Wealthfolio was saving ${sent.length} row${sent.length === 1 ? "" : "s"}, and ` +
+          `${sent.length === 1 ? "it is not" : "not all of them are"} there yet. The next sync checks again and adds what is missing.`,
       );
     }
   }

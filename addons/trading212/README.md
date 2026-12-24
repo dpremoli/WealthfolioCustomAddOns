@@ -213,6 +213,8 @@ match a symbol, cash in the wrong amount; Trading 212's cash is its account-curr
 another wallet is only noted), the sync ends with an error, and the dashboard shows **"N differences from Trading 212"** with the list on hover. The
 check runs again on every sync until the account matches, then shows **"Matches Trading 212"**.
 
+**Not checked against Trading 212 yet** means the sync stopped before the check; the next sync runs it.
+
 Every row Wealthfolio did not import is listed too, with its type, date, symbol, Trading 212
 id and Wealthfolio's reason, as is every trade whose instrument did not match a symbol; a sync
 that left out a trade ends with an error saying holdings will not match.
@@ -262,9 +264,8 @@ export under its rate limits. So recent card history is refreshed **at most ever
 (the sync log says when the next refresh is due), an account whose card history turns out
 to be empty is not walked again, and Stocks ISA connections never export card history.
 When a refresh is due, the sync **asks Trading 212 for the export at the start** and reads it once
-the rest of the account is synced, so the report is usually ready by then. It then checks when
-Trading 212's own limit says the next check is allowed (at most a minute apart, never more often:
-Trading 212 refuses it) instead of waiting a fixed minute. The first card history, which goes back
+the rest of the account is synced, so the report is usually ready by then. It then checks again as
+soon as Trading 212's limit allows, about once a minute at most. The first card history, which goes back
 years, is as slow as before: it is asked for window by window, and each window can take a minute or
 more.
 Connections carried over from v1 are recognised as ISA by their name (e.g.
@@ -366,14 +367,7 @@ never a separate fee.
 
 ## Upgrading to 2.8.2
 
-- **A dropped connection no longer fails an account.** When Wealthfolio loses the connection to
-  its server in the middle of a sync (a laptop that wakes from sleep, a flaky network), the calls that only
-  read, or save the same value again, are repeated for up to about 90 seconds in total, and the
-  result of the sync is saved within 30 more. Requests to Trading 212 are repeated for about 14
-  seconds only. Saving activities is never repeated blindly: after a connection the browser reports as
-  lost, the sync reads what the account holds and records only what is really there, so no row is saved
-  twice or lost; if some are missing it says so, and the next sync adds them. An import that Wealthfolio's
-  server answers with an error is still split and sent again, as before.
+- **A short connection drop no longer fails an account.** If Wealthfolio loses its server during a sync (a phone or laptop waking up, a flaky network), the add-on tries again for up to about 90 seconds; requests to Trading 212 are retried for about 14. It never blindly sends activities again after a drop: it reads the account, records what was stored, and the next sync adds anything missing.
 - **Card history is asked for at the start of a refresh** and checked when Trading 212's rate limit
   allows, so a sync that refreshes card spending should finish sooner. The first card history is as
   slow as before.

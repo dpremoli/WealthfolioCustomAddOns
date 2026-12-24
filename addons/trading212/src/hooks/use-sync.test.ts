@@ -1889,7 +1889,7 @@ describe("runSyncAll — the card export is asked for at the start", () => {
     expect(ev.indexOf("GET list")).toBeGreaterThan(ev.lastIndexOf("import main"));
     expect(ev.filter((e) => e === "POST")).toHaveLength(1);
     expect(ev).toContain("import card");
-    expect(out.perAccount[0].log.join("\n")).toMatch(/Asking Trading 212 for card history since 2026-05-30; it is read once the rest of this account is synced\./);
+    expect(out.perAccount[0].log.join("\n")).toMatch(/Asking Trading 212 for card history since 2026-05-29; it is read once the rest of this account is synced\./);
 
     // Nothing about card history is shown before the main import is done.
     const lastMainImport = messages.map((m) => /^Importing activities/.test(m)).lastIndexOf(true);
@@ -1961,6 +1961,8 @@ describe("runSyncAll — the card export is asked for at the start", () => {
     expect(s.events.filter((e) => e === "POST")).toHaveLength(5);
     expect(s.events).toContain("import card");
     expect(s.posts).toHaveLength(1);
+    // The second request is the wide window too, not one that starts at the watermark.
+    expect(s.posts[0].timeFrom).toBe("2026-05-29T00:00:00.000Z");
     expect(s.cardLastSync()).toBe(s.posts[0].timeTo);
   });
 
@@ -2202,7 +2204,9 @@ describe("runSyncAll — a connection lost while Wealthfolio saves rows", () => 
 
     const first = await driven(runSyncAll(host.ctx, {}));
     expect(dropped).toBe(true);
-    expect(first.perAccount[0].error).toMatch(/The connection dropped while Wealthfolio was saving 1 row, and not all of them are there yet/);
+    expect(first.perAccount[0].error).toBe(
+      "The connection dropped while Wealthfolio was saving 1 row, and it is not there yet. The next sync checks again and adds what is missing.",
+    );
     expect(refsOf(host.storage, "c1")).not.toContain("t212-txn-NEW");
     expect(JSON.parse(host.storage.get("t212_sync_c1")!).lastSync).toBe(LAST_SYNC);
     expect(host.rows("acc-1")).toHaveLength(1);
@@ -2296,6 +2300,26 @@ describe("runSyncAll — an identical card purchase later the same day, after a 
     expect(s.rows(s.card(), "TRANSFER_IN")).toHaveLength(2);
     expect(s.rows("acc-1", "TRANSFER_OUT")).toHaveLength(2);
     expect(s.cardLastSync()).toBe(at("20:00").toISOString());
+  });
+
+  it("sends a card row Wealthfolio refuses once per sync, not once from the refused list and again from the export", async () => {
+    const s = setup([purchase("P1", "09:00")]);
+    s.host.policy = (a) => (a.activityType === "WITHDRAWAL" ? "Preparation failed: category unknown" : null);
+    const refused = () => (JSON.parse(s.host.storage.get("t212_refused_c1") ?? '{"entries":[]}').entries as { id: string; attempts: number }[]);
+    const sentOnce = () => s.host.importCalls.flatMap((c) => c.sentIds).filter((id) => id === "t212-txn-P1");
+    const at3h = [at("10:00"), at("14:00"), at("18:00")];
+    for (const [i, when] of at3h.entries()) {
+      const before = sentOnce().length;
+      vi.setSystemTime(when);
+      const out = await driven(runSyncAll(s.host.ctx, {}));
+      const r = out.perAccount[0];
+      expect(r.error).toMatch(/refused/);
+      expect(refused().map((e) => e.id)).toEqual(["t212-txn-P1"]);
+      expect(refused()[0].attempts).toBe(i + 1);
+      expect(sentOnce().length - before).toBe(1);
+      expect(s.windows).toHaveLength(i + 1); // the export was asked for every time
+    }
+    expect(s.rows(s.card(), "WITHDRAWAL")).toHaveLength(0);
   });
 
   it("keeps the first purchase when the wider window shows it again", async () => {

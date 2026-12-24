@@ -8,23 +8,17 @@
  * claim-lost.test.ts.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { FakeWealthfolio, settleOverlap, tallyStored } from "@wf-addons/kit/testing";
+import { FakeWealthfolio, settleOverlap, tallyStored, useRealLockSettle } from "@wf-addons/kit/testing";
 import { KEY_EXPIRES_AT, KEY_MAPPING, SECRET_ACCESS_TOKEN } from "../constants";
 import { json, tx } from "../test-utils";
 import type { MonzoTransaction } from "../types";
 
-type Settle = { __wfSyncLockSettleMs?: number };
-const g = globalThis as Settle;
-let savedSettle: number | undefined;
-// The shared setup file turns the wait off so that other tests do not pay for it; these tests want it.
+// The shared setup file turns the lock's wait off so that other tests do not pay for it; these tests want it.
+let restoreSettle: () => void;
 beforeAll(() => {
-  savedSettle = g.__wfSyncLockSettleMs;
-  delete g.__wfSyncLockSettleMs;
+  restoreSettle = useRealLockSettle();
 });
-afterAll(() => {
-  if (savedSettle === undefined) delete g.__wfSyncLockSettleMs;
-  else g.__wfSyncLockSettleMs = savedSettle;
-});
+afterAll(() => restoreSettle());
 
 type RunSync = typeof import("./sync").runSync;
 type ImportCsvFiles = typeof import("./csv-import").importCsvFiles;

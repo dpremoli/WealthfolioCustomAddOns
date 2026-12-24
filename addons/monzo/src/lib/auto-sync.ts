@@ -1,7 +1,7 @@
 import type { AddonContext } from "@wealthfolio/addon-sdk";
 import {
-  SyncBusyError,
   appendStep,
+  createBusyRelook,
   jsonStore,
   markLastDone,
   startBackgroundChecks,
@@ -57,10 +57,6 @@ export function isDueForBackgroundSync(
   return due !== null && now.getTime() >= due;
 }
 
-/** The one extra look after another tab or device held the claim: a little after its lease runs out. */
-const RELOOK_MARGIN_MS = 5000;
-const RELOOK = "look again";
-
 /** Handle returned by {@link startAutoSync}. */
 export interface AutoSyncHandle {
   stop: () => void;
@@ -87,7 +83,11 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
   let stopped = false;
   let running = false;
   let notBefore = 0;
-  let relook: ReturnType<typeof setTimeout> | undefined;
+  const busyRelook = createBusyRelook({
+    log: (m) => ctx.api.logger.info(m),
+    tick: (t) => void tick(t),
+    isStopped: () => stopped,
+  });
 
   async function tick(trigger: string): Promise<void> {
     if (stopped || running || isBusy() || Date.now() < notBefore) return;
@@ -134,16 +134,7 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
       const message = (err as Error).message;
       // Another sync (a manual one, or one in another tab or on another device) holds the lock, or
       // took this one over: not a failure, no stored error, no back-off.
-      if (err instanceof SyncBusyError) {
-        ctx.api.logger.info(`[auto-sync] ${trigger}: ${message}`);
-        if (err.retryAfterMs !== undefined && trigger !== RELOOK && relook === undefined && !stopped) {
-          relook = setTimeout(() => {
-            relook = undefined;
-            void tick(RELOOK);
-          }, err.retryAfterMs + RELOOK_MARGIN_MS);
-        }
-        return;
-      }
+      if (busyRelook.handle(trigger, err)) return;
       notBefore = Date.now() + MIN_SYNC_GAP_MS;
       ctx.api.logger.error(`[auto-sync] ${trigger} failed: ${message}`);
       await store
@@ -161,8 +152,7 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
   return {
     stop: () => {
       stopped = true;
-      if (relook !== undefined) clearTimeout(relook);
-      relook = undefined;
+      busyRelook.cancel();
       checks.stop();
     },
   };

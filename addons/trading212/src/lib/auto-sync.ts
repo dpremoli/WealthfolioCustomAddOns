@@ -1,5 +1,5 @@
 import type { AddonContext } from "@wealthfolio/addon-sdk";
-import { SyncBusyError, startBackgroundChecks } from "@wf-addons/kit";
+import { createBusyRelook, startBackgroundChecks } from "@wf-addons/kit";
 import { ensureMigrated, getConnections, getSettings, getSyncState } from "../hooks/use-config";
 import { runSyncAll } from "../hooks/use-sync";
 import { syncCashIsaFromBank } from "./cash-isa";
@@ -38,10 +38,6 @@ export function isDueForBackgroundSync(lastSync: string | null | undefined, now:
   return localDayKey(last) !== localDayKey(now);
 }
 
-/** The one extra look after another tab or device held the claim: a little after its lease runs out. */
-const RELOOK_MARGIN_MS = 5000;
-const RELOOK = "look again";
-
 /** Handle returned by {@link startAutoSync}. */
 export interface AutoSyncHandle {
   stop: () => void;
@@ -68,20 +64,11 @@ export interface AutoSyncHandle {
 export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
   let stopped = false;
   let running = false; // re-entrancy guard so overlapping triggers don't double-sync
-  let relook: ReturnType<typeof setTimeout> | undefined;
-
-  /** True when `e` is the lock's refusal or stop (handled here: logged, and a look scheduled). */
-  function handleBusy(trigger: string, e: unknown): boolean {
-    if (!(e instanceof SyncBusyError)) return false;
-    ctx.api.logger.info(`[auto-sync] ${trigger}: ${e.message}`);
-    if (e.retryAfterMs !== undefined && trigger !== RELOOK && relook === undefined && !stopped) {
-      relook = setTimeout(() => {
-        relook = undefined;
-        void tick(RELOOK);
-      }, e.retryAfterMs + RELOOK_MARGIN_MS);
-    }
-    return true;
-  }
+  const busyRelook = createBusyRelook({
+    log: (m) => ctx.api.logger.info(m),
+    tick: (t) => void tick(t),
+    isStopped: () => stopped,
+  });
 
   async function cashIsaStep(trigger: string): Promise<void> {
     try {
@@ -90,7 +77,7 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
       if (outcome.created > 0 || outcome.removed > 0) ctx.api.logger.info(`[cash-isa] ${trigger}: ${bankRefNote(outcome)}`);
       else if (outcome.failed.length > 0) ctx.api.logger.warn(`[cash-isa] ${trigger}: ${bankRefNote(outcome)}`);
     } catch (e) {
-      if (handleBusy(trigger, e)) return;
+      if (busyRelook.handle(trigger, e)) return;
       ctx.api.logger.error(`[cash-isa] ${trigger} failed: ${(e as Error).message}`);
     }
   }
@@ -122,7 +109,7 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
         ctx.api.logger.info(`[auto-sync] ${trigger}: refreshed ${refreshed} account(s).`);
       }
     } catch (e) {
-      if (handleBusy(trigger, e)) return;
+      if (busyRelook.handle(trigger, e)) return;
       ctx.api.logger.error(`[auto-sync] ${trigger} failed: ${(e as Error).message}`);
     } finally {
       running = false;
@@ -139,8 +126,7 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
   return {
     stop: () => {
       stopped = true;
-      if (relook !== undefined) clearTimeout(relook);
-      relook = undefined;
+      busyRelook.cancel();
       checks.stop();
     },
   };

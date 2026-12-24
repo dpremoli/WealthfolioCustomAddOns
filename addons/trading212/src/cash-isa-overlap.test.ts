@@ -5,20 +5,15 @@
  * settle time of the lock (2 s), so they take a few seconds each.
  */
 import type { ActivityImport } from "@wealthfolio/addon-sdk";
-import { FakeWealthfolio } from "@wf-addons/kit/testing";
+import { FakeWealthfolio, useRealLockSettle } from "@wf-addons/kit/testing";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-type Settle = { __wfSyncLockSettleMs?: number };
-const g = globalThis as Settle;
-let savedSettle: number | undefined;
+// The shared setup file turns the lock's wait off so that other tests do not pay for it; these tests want it.
+let restoreSettle: () => void;
 beforeAll(() => {
-  savedSettle = g.__wfSyncLockSettleMs;
-  delete g.__wfSyncLockSettleMs;
+  restoreSettle = useRealLockSettle();
 });
-afterAll(() => {
-  if (savedSettle === undefined) delete g.__wfSyncLockSettleMs;
-  else g.__wfSyncLockSettleMs = savedSettle;
-});
+afterAll(() => restoreSettle());
 
 type CashIsaModule = typeof import("./lib/cash-isa");
 /** A copy of the add-on with its own module state (and lock), as a second browser tab has. */

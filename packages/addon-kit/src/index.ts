@@ -99,4 +99,5 @@ export {
   createSyncLock,
   type SyncLock,
 } from "./sync-lock";
+export { createBusyRelook, RELOOK, type BusyRelook } from "./busy-relook";
 export { isConnectionLost, withRetries } from "./connection";

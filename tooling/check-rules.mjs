@@ -533,10 +533,10 @@ const PALETTE = new RegExp(
 const DARK = /(?<![\w-])(?:group-|peer-)?dark:[^\s"'`}]+/g;
 // The host-classes check already reports these; not repeated here.
 const COVERED_BY_HOST_CLASSES = /^(?:text|bg|border)-(?:green|amber|red|yellow|emerald|orange)-/;
-// A flag is two regional indicators. Extended_Pictographic also holds ©, ®, ™ and the arrows, which
-// are ordinary typography.
 // `<form`, or a button that needs one. Comments are blanked out before this is matched.
 const FORM = /<form(?=[\s>]|$)|type="submit"/g;
+// A flag is two regional indicators. Extended_Pictographic also holds ©, ®, ™ and the arrows, which
+// are ordinary typography.
 const EMOJI = /\p{Regional_Indicator}{2}|(?![©®™\u2190-\u21FF])\p{Extended_Pictographic}/gu;
 
 /** 3.11.0 vs 3.9.2: negative, zero or positive. */

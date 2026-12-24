@@ -49,7 +49,7 @@ export function CashIsaBankRef({ ctx }: { ctx: AddonContext }) {
 
   return (
     <div className="space-y-3">
-      <FieldGroup onSubmit={() => void save()} className="space-y-1.5">
+      <FieldGroup label="Cash ISA bank reference" onSubmit={() => void save()} className="space-y-1.5">
         <Label htmlFor="t212-cash-isa-ref">Bank reference (optional)</Label>
         <div className="flex gap-2">
           <Input

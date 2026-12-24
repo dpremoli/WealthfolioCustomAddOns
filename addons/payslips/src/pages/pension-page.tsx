@@ -78,6 +78,7 @@ export default function PensionPage({ ctx }: AddonPageProps) {
   const set = (key: keyof typeof EMPTY) => (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value });
 
   const submit = () => {
+    if (add.isPending) return;
     const parsed = toStatement(form);
     if (typeof parsed === "string") return setFormError(parsed);
     setFormError(null);
@@ -211,7 +212,7 @@ export default function PensionPage({ ctx }: AddonPageProps) {
             </Table>
           )}
 
-          <FieldGroup className="grid gap-3 sm:grid-cols-2" onSubmit={submit}>
+          <FieldGroup label="Add a statement" className="grid gap-3 sm:grid-cols-2" onSubmit={submit}>
             <Field id="st-date" label="Statement date" type="date" value={form.date} onChange={set("date")} />
             <Field id="st-db" label="DB annual pension (£)" value={form.dbPension} onChange={set("dbPension")} />
             <Field id="st-lump" label="DB lump sum (£)" value={form.dbLumpSum} onChange={set("dbLumpSum")} />

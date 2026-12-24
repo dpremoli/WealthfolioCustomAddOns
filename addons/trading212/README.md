@@ -357,10 +357,10 @@ never a separate fee.
 
 ---
 
-## Upgrading to 2.8.2
+## Upgrading to 2.8.3
 
-- **The Cash ISA's bank reference can be saved.** In 2.7.0 to 2.8.1 its Save button did nothing, because
-  Wealthfolio blocks form submits in add-on pages. If you entered a reference before, enter it again.
+- **The Cash ISA's bank reference can be saved.** In 2.7.0 to 2.8.2 its Save button did nothing, because
+  Wealthfolio blocks the kind of form it used. If you entered a reference before, enter it again.
 
 ## Upgrading to 2.8.0
 

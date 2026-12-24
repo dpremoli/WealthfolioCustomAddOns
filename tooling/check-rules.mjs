@@ -40,6 +40,7 @@ const DOC = {
   sdk: 'README.md, "Develop"',
   theme: 'DESIGN.md, "Colors" (The Theme Token Rule)',
   emoji: 'DESIGN.md, "Shapes"',
+  forms: 'CLAUDE.md, "Sandbox rules that bite"',
 };
 
 // SDK interface -> permission category, where the name does not give it away.
@@ -200,6 +201,14 @@ export async function checkRules(
           file,
           DOC.theme,
           `"${m[0]}" is a palette class, which ignores the user's theme. Use a theme token (bg-muted, text-primary, text-success …).`,
+          i + 1
+        );
+      }
+      for (const m of new Set(text.match(FORM) ?? [])) {
+        problem(
+          file,
+          DOC.forms,
+          `"${m}" needs a form, and the host's sandbox drops every form submit before onSubmit runs. Use FieldGroup from @wf-addons/kit/ui and the button's onClick.`,
           i + 1
         );
       }
@@ -524,6 +533,8 @@ const PALETTE = new RegExp(
 const DARK = /(?<![\w-])(?:group-|peer-)?dark:[^\s"'`}]+/g;
 // The host-classes check already reports these; not repeated here.
 const COVERED_BY_HOST_CLASSES = /^(?:text|bg|border)-(?:green|amber|red|yellow|emerald|orange)-/;
+// `<form`, or a button that needs one. Comments are blanked out before this is matched.
+const FORM = /<form(?=[\s>]|$)|type="submit"/g;
 // A flag is two regional indicators. Extended_Pictographic also holds ©, ®, ™ and the arrows, which
 // are ordinary typography.
 const EMOJI = /\p{Regional_Indicator}{2}|(?![©®™\u2190-\u21FF])\p{Extended_Pictographic}/gu;

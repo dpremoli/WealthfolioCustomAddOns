@@ -371,6 +371,11 @@ never a separate fee.
 
 ---
 
+## Upgrading to 2.8.5
+
+- **The Cash ISA's bank reference can be saved.** In 2.7.0 to 2.8.4 its Save button did nothing, because
+  Wealthfolio blocks the kind of form it used. If you entered a reference before, enter it again.
+
 ## Upgrading to 2.8.4
 
 - **Only one sync or import runs at a time**, across tabs and devices, so two running at once can no

@@ -561,6 +561,40 @@ describe("pension page", () => {
     await waitFor(() => expect(screen.getByText(/Add a statement below/)).toBeTruthy());
     expect(await loadStatements(ctx)).toEqual([]);
   });
+
+  it("adds a statement on Enter, once, and leaves Enter in the date field to its calendar", async () => {
+    const { ctx } = await setup();
+    const storage = ctx.api.storage;
+    const realSet = storage.set.bind(storage);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const set = vi.spyOn(storage, "set").mockImplementation(async (key, value) => {
+      await held;
+      return realSet(key, value);
+    });
+    renderPage(PensionPage, ctx);
+    await waitFor(() => expect(screen.getByText("Add statement")).toBeTruthy());
+
+    fireEvent.keyDown(screen.getByLabelText("Statement date"), { key: "Enter" });
+    expect(screen.queryByText("Enter the statement date.")).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Statement date"), { target: { value: "2026-09-01" } });
+    fireEvent.change(screen.getByLabelText("DB annual pension (£)"), { target: { value: "2000" } });
+    fireEvent.change(screen.getByLabelText("DB lump sum (£)"), { target: { value: "6000" } });
+    const lumpSum = screen.getByLabelText("DB lump sum (£)");
+    fireEvent.keyDown(lumpSum, { key: "Enter" });
+    await waitFor(() => expect(set).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByText("Add statement").closest("button")?.disabled).toBe(true));
+
+    // The button is off while the save runs, and so is Enter: not even the form's checks run again.
+    fireEvent.change(screen.getByLabelText("Statement date"), { target: { value: "" } });
+    fireEvent.keyDown(lumpSum, { key: "Enter" });
+    expect(screen.queryByText("Enter the statement date.")).toBeNull();
+
+    release();
+    await waitFor(async () => expect(await loadStatements(ctx)).toEqual([{ date: "2026-09-01", dbPension: 2000, dbLumpSum: 6000 }]));
+    expect(set).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("settings page", () => {

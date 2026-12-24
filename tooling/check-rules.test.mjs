@@ -257,6 +257,19 @@ const addons = {
       ].join("\n"),
     },
   },
+  forms: {
+    manifest: manifest(),
+    files: {
+      "src/forms.tsx": [
+        "// not a <form>",
+        "export const A = () => <form onSubmit={() => {}} />;",
+        'export const B = () => <button type="submit" />;',
+        "export const C = () => <Formatted />;",
+        "export const D = () => <form",
+        "  onSubmit={() => {}} />;",
+      ].join("\n"),
+    },
+  },
   paper: {
     manifest: manifest(),
     files: {
@@ -510,6 +523,14 @@ describe("checkRules on a made-up project", () => {
       "3 text-white/80",
       "4 \u{1F1E9}\u{1F1EA}",
     ]);
+  });
+
+  test("a form and a submit button are found, a comment and a longer name are not", () => {
+    const found = of("forms").filter((p) => /FieldGroup/.test(p.message));
+    assert.deepEqual(
+      found.map((p) => p.line),
+      [2, 3, 5]
+    );
   });
 
   test("the emoji message points at DESIGN.md for icons and leaves the weight rule there", () => {

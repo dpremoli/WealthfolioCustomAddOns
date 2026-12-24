@@ -1,5 +1,12 @@
 import type { AddonContext } from "@wealthfolio/addon-sdk";
-import { appendStep, jsonStore, markLastDone, startBackgroundChecks, type SyncStep } from "@wf-addons/kit";
+import {
+  SyncBusyError,
+  appendStep,
+  jsonStore,
+  markLastDone,
+  startBackgroundChecks,
+  type SyncStep,
+} from "@wf-addons/kit";
 import {
   KEY_AUTO_SYNC,
   KEY_AUTO_SYNC_ERROR,
@@ -8,7 +15,7 @@ import {
   KEY_RECHECKED_90_DAYS,
 } from "../constants";
 import type { SyncPhaseId } from "../types";
-import { BUSY_MESSAGE, isBusy } from "./busy";
+import { isBusy } from "./busy";
 import { ensureMigrated } from "./migrate";
 import { runSync, saveLastSyncView } from "./sync";
 
@@ -50,6 +57,10 @@ export function isDueForBackgroundSync(
   return due !== null && now.getTime() >= due;
 }
 
+/** The one extra look after another tab or device held the claim: a little after its lease runs out. */
+const RELOOK_MARGIN_MS = 5000;
+const RELOOK = "look again";
+
 /** Handle returned by {@link startAutoSync}. */
 export interface AutoSyncHandle {
   stop: () => void;
@@ -66,11 +77,17 @@ export interface AutoSyncHandle {
  * instead of retrying every hour (an expired login, or a connection Monzo wants approved in its
  * app, would otherwise be retried all day). The reason is kept under `monzo_auto_sync_error` for
  * the dashboard and settings to show.
+ *
+ * A sync the lock refuses or stops (another tab or device syncs, or took this one over) is not a
+ * failure: nothing is stored, no back-off, only an info line. When another tab or device holds the
+ * claim, one more check is made just after its lease would run out (in case that tab was closed);
+ * that check never schedules another.
  */
 export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
   let stopped = false;
   let running = false;
   let notBefore = 0;
+  let relook: ReturnType<typeof setTimeout> | undefined;
 
   async function tick(trigger: string): Promise<void> {
     if (stopped || running || isBusy() || Date.now() < notBefore) return;
@@ -97,9 +114,9 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
         (p) => {
           steps = appendStep(steps, p);
         },
-        async (r) => {
+        async (r, locked) => {
           steps = markLastDone(steps);
-          await saveLastSyncView(ctx, { result: r, steps });
+          await saveLastSyncView(locked, { result: r, steps });
         },
       );
       if (result.error) {
@@ -115,8 +132,18 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
       ctx.api.logger.info(`[auto-sync] ${trigger}: ${result.imported} imported.`);
     } catch (err) {
       const message = (err as Error).message;
-      // A manual sync that took the lock in between is not a failure, and needs no back-off.
-      if (message === BUSY_MESSAGE) return;
+      // Another sync (a manual one, or one in another tab or on another device) holds the lock, or
+      // took this one over: not a failure, no stored error, no back-off.
+      if (err instanceof SyncBusyError) {
+        ctx.api.logger.info(`[auto-sync] ${trigger}: ${message}`);
+        if (err.retryAfterMs !== undefined && trigger !== RELOOK && relook === undefined && !stopped) {
+          relook = setTimeout(() => {
+            relook = undefined;
+            void tick(RELOOK);
+          }, err.retryAfterMs + RELOOK_MARGIN_MS);
+        }
+        return;
+      }
       notBefore = Date.now() + MIN_SYNC_GAP_MS;
       ctx.api.logger.error(`[auto-sync] ${trigger} failed: ${message}`);
       await store
@@ -134,6 +161,8 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
   return {
     stop: () => {
       stopped = true;
+      if (relook !== undefined) clearTimeout(relook);
+      relook = undefined;
       checks.stop();
     },
   };

@@ -1,7 +1,13 @@
 import type { AddonContext } from "@wealthfolio/addon-sdk";
-import { appendStep, markLastDone, type SyncProgress, type SyncStep } from "@wf-addons/kit";
+import {
+  SyncBusyError,
+  appendStep,
+  markLastDone,
+  type SyncProgress,
+  type SyncStep,
+} from "@wf-addons/kit";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { BUSY_MESSAGE, isBusy, liveSync, subscribeBusy } from "../lib/busy";
+import { isBusy, liveSync, subscribeBusy } from "../lib/busy";
 import { loadLastSyncView, runSync, saveLastSyncView } from "../lib/sync";
 import type { SyncPhaseId, SyncResult } from "../types";
 
@@ -9,6 +15,13 @@ interface SyncState {
   isSyncing: boolean;
   lastResult: SyncResult | null;
   error: string | null;
+  /**
+   * `error` is a refusal or a stop by the sync lock (another sync runs, here or elsewhere; or this
+   * one was taken over), not a failure: nothing is wrong, and settings cannot help.
+   */
+  errorIsBusy: boolean;
+  /** `errorIsBusy`, and this hook's own run had started: it was taken over, not merely refused. */
+  errorRunStopped: boolean;
   progress: SyncProgress<SyncPhaseId> | null;
   steps: SyncStep<SyncPhaseId>[];
 }
@@ -24,6 +37,8 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
     isSyncing: false,
     lastResult: null,
     error: null,
+    errorIsBusy: false,
+    errorRunStopped: false,
     progress: null,
     steps: [],
   });
@@ -41,11 +56,12 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
     loadLastSyncView(ctx)
       .then((view) => {
         if (unmounted || ranHere.current || !view) return;
-        // Never over a sync of this hook's own, or over the error one just ended with.
+        // Never over a sync of this hook's own, or over the error one just ended with. A refusal
+        // ("another sync is running") is out of date once that run has finished, though.
         setState((s) =>
-          s.isSyncing || (s.error && s.error !== BUSY_MESSAGE)
+          s.isSyncing || (s.error && (!s.errorIsBusy || s.errorRunStopped))
             ? s
-            : { ...s, lastResult: view.result, steps: view.steps, error: null }
+            : { ...s, lastResult: view.result, steps: view.steps, error: null, errorIsBusy: false }
         );
       })
       .catch(() => {});
@@ -76,28 +92,47 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
 
   async function sync() {
     ranHere.current = true;
-    setState((s) => ({ ...s, isSyncing: true, error: null, progress: null, steps: [] }));
+    setState((s) => ({
+      ...s,
+      isSyncing: true,
+      error: null,
+      errorIsBusy: false,
+      errorRunStopped: false,
+      progress: null,
+      steps: [],
+    }));
     // The same step list the state holds, kept here too so it can be saved when done.
     let steps: SyncStep<SyncPhaseId>[] = [];
+    let started = false;
     const onProgress = (p: SyncProgress<SyncPhaseId>) => {
+      started = true;
       steps = appendStep(steps, p);
       setState((s) => ({ ...s, progress: p, steps: appendStep(s.steps, p) }));
     };
     try {
-      const result = await runSync(ctx, onProgress, async (r) => {
+      const result = await runSync(ctx, onProgress, async (r, locked) => {
         steps = markLastDone(steps);
-        await saveLastSyncView(ctx, { result: r, steps });
+        await saveLastSyncView(locked, { result: r, steps });
       });
       // A sync with rows Wealthfolio did not store finishes, but is reported as an error.
       setState((s) => ({
         isSyncing: false,
         lastResult: result,
         error: result.error ?? null,
+        errorIsBusy: false,
+        errorRunStopped: false,
         progress: null,
         steps: markLastDone(s.steps),
       }));
     } catch (err) {
-      setState((s) => ({ ...s, isSyncing: false, progress: null, error: (err as Error).message }));
+      setState((s) => ({
+        ...s,
+        isSyncing: false,
+        progress: null,
+        error: (err as Error).message,
+        errorIsBusy: err instanceof SyncBusyError,
+        errorRunStopped: err instanceof SyncBusyError && started,
+      }));
     } finally {
       ranHere.current = false;
     }

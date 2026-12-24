@@ -10,6 +10,7 @@ import { saveLastSyncView, type LastSyncView } from "../lib/sync";
 import { json, makeCtx, tx } from "../test-utils";
 import { useSync } from "./use-sync";
 
+const CLAIM_KEY = "monzo_sync_claim";
 const MONZO_ACC = "acc_00001";
 const WF_ACC = "wf-1";
 
@@ -19,12 +20,13 @@ const saved: LastSyncView = {
 };
 
 /** A connected add-on whose Monzo has one transaction; `fail` makes the transactions call fail. */
-function setup(opts: { fail?: boolean; gate?: Promise<void> } = {}) {
+function setup(opts: { fail?: boolean; gate?: Promise<void>; onFetch?: () => void } = {}) {
   const t = makeCtx({
     wfAccounts: [{ id: WF_ACC, name: "Monzo Current" }],
     handler: async (req) => {
       const u = new URL(req.url);
       if (u.pathname === "/accounts") return json(200, { accounts: [{ id: MONZO_ACC, type: "uk_retail" }] });
+      opts.onFetch?.();
       await opts.gate;
       return opts.fail ? json(400, { code: "bad_request" }) : json(200, { transactions: [tx()] });
     },
@@ -172,5 +174,70 @@ describe("useSync", () => {
     });
     expect(first.result.current.lastResult?.imported).toBe(1);
     expect(t.importCalls).toHaveLength(1);
+  });
+
+  it("shows a refusal because another run is going as a calm notice, and replaces it with that run's result when it finishes", async () => {
+    let release!: () => void;
+    const t = setup({ gate: new Promise<void>((r) => (release = r)) });
+    const starter = renderHook(() => useSync(t.ctx));
+    const refused = renderHook(() => useSync(t.ctx, { restore: true }));
+    let running!: Promise<void>;
+    act(() => {
+      running = starter.result.current.sync();
+    });
+    await waitFor(() => expect(refused.result.current.isSyncing).toBe(true));
+    await act(async () => {
+      await refused.result.current.sync();
+    });
+    expect(refused.result.current.error).toMatch(/already running/);
+    expect(refused.result.current.errorIsBusy).toBe(true);
+
+    release();
+    await act(async () => {
+      await running;
+    });
+    await waitFor(() => expect(refused.result.current.lastResult?.imported).toBe(1));
+    expect(refused.result.current.error).toBeNull();
+    expect(refused.result.current.errorIsBusy).toBe(false);
+  });
+
+  it("flags a refusal because another tab or device holds the claim as busy, not as a failure", async () => {
+    const t = setup();
+    t.storage.set(CLAIM_KEY, JSON.stringify({ owner: "another-tab", at: Date.now(), n: 1 }));
+    const { result } = renderHook(() => useSync(t.ctx, { restore: true }));
+    await act(async () => {
+      await result.current.sync();
+    });
+    expect(result.current.error).toMatch(/another tab or on another device/);
+    expect(result.current.errorIsBusy).toBe(true);
+    expect(result.current.errorRunStopped).toBe(false);
+    expect(t.importCalls).toHaveLength(0);
+    // A real failure is not flagged.
+    const failing = setup({ fail: true });
+    const other = renderHook(() => useSync(failing.ctx));
+    await act(async () => {
+      await other.result.current.sync();
+    });
+    expect(other.result.current.error).toBeTruthy();
+    expect(other.result.current.errorIsBusy).toBe(false);
+  });
+
+  it("keeps the 'stopped' message of its own run on screen instead of restoring the older result over it", async () => {
+    const t = setup({
+      onFetch: () => t.storage.set(CLAIM_KEY, JSON.stringify({ owner: "another-tab", at: Date.now(), n: 1 })),
+    });
+    await saveLastSyncView(t.ctx, saved);
+    const { result } = renderHook(() => useSync(t.ctx, { restore: true }));
+    await waitFor(() => expect(result.current.lastResult).toEqual(saved.result));
+    await act(async () => {
+      await result.current.sync();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(result.current.error).toMatch(/stopped/);
+    expect(result.current.errorIsBusy).toBe(true);
+    expect(result.current.errorRunStopped).toBe(true);
+    expect(t.importCalls).toHaveLength(0);
   });
 });

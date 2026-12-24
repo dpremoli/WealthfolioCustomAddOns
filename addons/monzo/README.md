@@ -179,6 +179,10 @@ link that did not come from your own Connect click is rejected.
 - Only one sync or CSV import runs at a time, even across pages: while one is running, the
   dashboard's **Sync now** and the CSV page's **Import** are disabled, and the dashboard shows
   the result when it finishes.
+  This holds across tabs and devices: a second one that tries meanwhile is told a sync is already
+  running, and after a tab is closed in the middle of a sync a new one works about 3 minutes
+  later. After updating the add-on, reload any Wealthfolio tab that was open, since a tab still
+  on the old version ignores the lock.
 - The dashboard keeps the result and step list of the last successful sync, so it is still
   there after you leave the page or restart Wealthfolio. Disconnecting and **Reset sync
   history** clear it.

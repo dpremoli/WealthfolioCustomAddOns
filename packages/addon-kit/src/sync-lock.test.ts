@@ -258,6 +258,29 @@ describe("sync lock", () => {
     await expect(p).resolves.toBe("taken");
   });
 
+  it("does not take a live claim because the wall clock jumped 10 minutes while the monotonic clock did not", async () => {
+    const store = makeStore(claim("holder"));
+    const lock = createSyncLock(KEY);
+    const b = store.tab("b");
+    const job = vi.fn(async () => "taken");
+    await expect(lock.run(b.ctx, job)).rejects.toBeInstanceOf(SyncBusyError);
+    await tick(60_000);
+    // E.g. a laptop's clock is corrected: Date moves, performance.now() does not.
+    const mono = performance.now();
+    vi.setSystemTime(Date.now() + 10 * 60 * 1000);
+    expect(performance.now()).toBe(mono);
+    await expect(lock.run(b.ctx, job)).rejects.toBeInstanceOf(SyncBusyError);
+    expect(job).not.toHaveBeenCalled();
+    expect(store.state.value).toBe(claim("holder"));
+    // It is taken only once 3 minutes have really passed since it was first seen.
+    await tick(LEASE_MS - 60_000 - 1);
+    await expect(lock.run(b.ctx, job)).rejects.toBeInstanceOf(SyncBusyError);
+    await tick(1);
+    const p = lock.run(b.ctx, job);
+    await tick(SETTLE);
+    await expect(p).resolves.toBe("taken");
+  });
+
   it("restarts the dead-claim clock when the watched value changes", async () => {
     const store = makeStore(claim("ghost", 1));
     const lock = createSyncLock(KEY);

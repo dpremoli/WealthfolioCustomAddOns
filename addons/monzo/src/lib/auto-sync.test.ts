@@ -1,3 +1,5 @@
+import type { AddonContext } from "@wealthfolio/addon-sdk";
+import { LEASE_MS, SyncBusyError } from "@wf-addons/kit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   KEY_AUTO_SYNC,
@@ -78,8 +80,9 @@ describe("startAutoSync", () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
     runSyncMock.mockReset();
-    runSyncMock.mockImplementation(async (_ctx, _progress, afterwards) => {
-      await afterwards?.(result);
+    runSyncMock.mockImplementation(async (ctx, _progress, afterwards) => {
+      // What the lock hands over: a copy of the ctx, not the ctx itself.
+      await afterwards?.(result, Object.create(ctx) as AddonContext);
       return result;
     });
     vi.mocked(saveLastSyncView).mockClear();
@@ -104,7 +107,11 @@ describe("startAutoSync", () => {
     const t = setup();
     handle = startAutoSync(t.ctx);
     await vi.advanceTimersByTimeAsync(STARTUP_DELAY_MS);
-    expect(saveLastSyncView).toHaveBeenCalledWith(t.ctx, expect.objectContaining({ result }));
+    // Saved through the ctx the lock handed over (a copy of the outer one), not the outer one.
+    const [saveCtx, view] = vi.mocked(saveLastSyncView).mock.calls[0]!;
+    expect(saveCtx).not.toBe(t.ctx);
+    expect(Object.getPrototypeOf(saveCtx)).toBe(t.ctx);
+    expect(view).toEqual(expect.objectContaining({ result }));
   });
 
   it("does nothing after a recent sync, before a first sync, or when switched off", async () => {
@@ -157,7 +164,7 @@ describe("startAutoSync", () => {
   it("leaves a sync or import that is already running alone", async () => {
     const t = setup();
     let release!: () => void;
-    const running = runExclusive(() => new Promise<void>((r) => (release = r)));
+    const running = runExclusive(t.ctx, () => new Promise<void>((r) => (release = r)));
     handle = startAutoSync(t.ctx);
     await vi.advanceTimersByTimeAsync(STARTUP_DELAY_MS);
     expect(runSyncMock).not.toHaveBeenCalled();
@@ -198,7 +205,7 @@ describe("startAutoSync", () => {
   });
 
   it("does not treat a manual sync that grabbed the lock first as a failure", async () => {
-    runSyncMock.mockRejectedValueOnce(new Error(BUSY_MESSAGE));
+    runSyncMock.mockRejectedValueOnce(new SyncBusyError(BUSY_MESSAGE));
     const t = setup();
     handle = startAutoSync(t.ctx);
     await vi.advanceTimersByTimeAsync(STARTUP_DELAY_MS);
@@ -208,6 +215,80 @@ describe("startAutoSync", () => {
     // Not backed off for 6 hours: the next hourly check tries again.
     await vi.advanceTimersByTimeAsync(CHECK_INTERVAL_MS);
     expect(runSyncMock).toHaveBeenCalledTimes(2);
+  });
+
+  describe("when the lock refuses or stops the sync", () => {
+    const AFTER_LEASE_MS = LEASE_MS + 5000;
+
+    it("stores no error, logs no error and does not back off for a sync stopped by a takeover", async () => {
+      runSyncMock.mockRejectedValueOnce(new SyncBusyError("This sync stopped because it was interrupted."));
+      const t = setup();
+      handle = startAutoSync(t.ctx);
+      await vi.advanceTimersByTimeAsync(STARTUP_DELAY_MS);
+      expect(runSyncMock).toHaveBeenCalledTimes(1);
+      expect(t.logger.error).not.toHaveBeenCalled();
+      expect(t.storage.has(KEY_AUTO_SYNC_ERROR)).toBe(false);
+      expect(t.logger.info).toHaveBeenCalledWith(expect.stringContaining("stopped"));
+      // No 6 h back-off, and no extra look either (no retryAfterMs): the next hourly check tries again.
+      await vi.advanceTimersByTimeAsync(CHECK_INTERVAL_MS - STARTUP_DELAY_MS - 1);
+      expect(runSyncMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runSyncMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("stores no error for a sync refused because another tab holds the claim, and looks again exactly once", async () => {
+      runSyncMock.mockRejectedValue(new SyncBusyError("Already running in another tab.", LEASE_MS));
+      const t = setup();
+      handle = startAutoSync(t.ctx);
+      await vi.advanceTimersByTimeAsync(STARTUP_DELAY_MS);
+      expect(runSyncMock).toHaveBeenCalledTimes(1);
+      expect(t.logger.error).not.toHaveBeenCalled();
+      expect(t.storage.has(KEY_AUTO_SYNC_ERROR)).toBe(false);
+      // Not before 3 min 5 s ...
+      await vi.advanceTimersByTimeAsync(AFTER_LEASE_MS - 1);
+      expect(runSyncMock).toHaveBeenCalledTimes(1);
+      // ... then one look, which is refused again and schedules nothing more.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runSyncMock).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(CHECK_INTERVAL_MS - STARTUP_DELAY_MS - AFTER_LEASE_MS - 1);
+      expect(runSyncMock).toHaveBeenCalledTimes(2);
+      // The hourly check is a check of its own.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runSyncMock).toHaveBeenCalledTimes(3);
+      expect(t.logger.error).not.toHaveBeenCalled();
+      expect(t.storage.has(KEY_AUTO_SYNC_ERROR)).toBe(false);
+    });
+
+    it("syncs on the look again when the other tab has gone", async () => {
+      runSyncMock.mockRejectedValueOnce(new SyncBusyError("Already running in another tab.", LEASE_MS));
+      const t = setup();
+      handle = startAutoSync(t.ctx);
+      await vi.advanceTimersByTimeAsync(STARTUP_DELAY_MS);
+      await vi.advanceTimersByTimeAsync(AFTER_LEASE_MS);
+      expect(runSyncMock).toHaveBeenCalledTimes(2);
+      expect(t.logger.info).toHaveBeenCalledWith(expect.stringContaining("1 imported"));
+    });
+
+    it("does not look again once stopped", async () => {
+      runSyncMock.mockRejectedValue(new SyncBusyError("Already running in another tab.", LEASE_MS));
+      const t = setup();
+      handle = startAutoSync(t.ctx);
+      await vi.advanceTimersByTimeAsync(STARTUP_DELAY_MS);
+      handle.stop();
+      await vi.advanceTimersByTimeAsync(CHECK_INTERVAL_MS);
+      expect(runSyncMock).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("still backs off after a real failure", async () => {
+      runSyncMock.mockRejectedValueOnce(new Error("Monzo refused access"));
+      const t = setup();
+      handle = startAutoSync(t.ctx);
+      await vi.advanceTimersByTimeAsync(STARTUP_DELAY_MS);
+      expect(t.storage.has(KEY_AUTO_SYNC_ERROR)).toBe(true);
+      await vi.advanceTimersByTimeAsync(AFTER_LEASE_MS);
+      expect(runSyncMock).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("does not start a sync once the add-on has been stopped while it was checking", async () => {

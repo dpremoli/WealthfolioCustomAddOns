@@ -17,7 +17,9 @@ const PHASES: SyncPhase<SyncPhaseId>[] = [
 ];
 
 export default function DashboardPage({ ctx }: AddonPageProps) {
-  const { isSyncing, lastResult, error, progress, steps, sync } = useSync(ctx, { restore: true });
+  const { isSyncing, lastResult, error, errorIsBusy, progress, steps, sync } = useSync(ctx, {
+    restore: true,
+  });
 
   const { data: status } = useQuery({
     queryKey: ["monzo_status", isSyncing],
@@ -49,8 +51,10 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
 
   const connected = !!status?.connected;
   const canSync = connected && !isSyncing;
-  // Decided from the error text: worth a link to Settings when it is about the connection.
-  const needsSettings = /mapping|settings|reconnect|client|approve|connect/i.test(error ?? "");
+  // Decided from the error text: worth a link to Settings when it is about the connection. A
+  // refusal or stop by the sync lock is not about the connection, whatever its wording.
+  const needsSettings =
+    !errorIsBusy && /mapping|settings|reconnect|client|approve|connect/i.test(error ?? "");
 
   return (
     <PageShell
@@ -78,7 +82,9 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
         </>
       }
     >
-      {error && (
+      {error && errorIsBusy && <Notice tone="info">{error}</Notice>}
+
+      {error && !errorIsBusy && (
         <AlertFeedback variant="error" title="Sync failed">
           <div className="space-y-2">
             <p>{error}</p>

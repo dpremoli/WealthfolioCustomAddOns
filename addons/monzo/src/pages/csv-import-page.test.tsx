@@ -117,7 +117,7 @@ describe("CsvImportPage", () => {
   });
 
   it("locks the controls while a sync or another import is running", async () => {
-    const { input } = renderPage();
+    const { input, ctx } = renderPage();
     choose(input, new File([csv(row("tx_a1", "-1.00"))], "a.csv"));
     await screen.findByText("a.csv");
     await waitFor(() => expect(screen.getAllByRole("option", { name: "Flex" })).toHaveLength(1));
@@ -134,7 +134,7 @@ describe("CsvImportPage", () => {
     let release!: () => void;
     let running!: Promise<void>;
     act(() => {
-      running = runExclusive(() => new Promise<void>((r) => (release = r)));
+      running = runExclusive(ctx, () => new Promise<void>((r) => (release = r)));
     });
     await waitFor(() => expect(controls().map((c) => c.disabled)).toEqual([true, true, true, true, true]));
     await act(async () => {

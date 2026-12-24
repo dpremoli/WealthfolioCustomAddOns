@@ -1,15 +1,22 @@
-import { appendStep, type SyncProgress, type SyncStep } from "@wf-addons/kit";
+import type { AddonContext } from "@wealthfolio/addon-sdk";
+import {
+  SYNC_BUSY_MESSAGE,
+  appendStep,
+  createSyncLock,
+  type SyncProgress,
+  type SyncStep,
+} from "@wf-addons/kit";
 import type { SyncPhaseId } from "../types";
 
 /**
- * One sync or CSV import at a time. Both read an account and the shared import ledger before
- * writing, so two at once (e.g. started from different pages) would import transactions
- * twice. The flag is module-level on purpose: it spans every page and hook instance.
+ * One sync or CSV import at a time, across pages, tabs and devices. Both read an account and the
+ * shared import ledger before writing, so two at once would import transactions twice. The kit's
+ * lock keeps its claim in add-on storage (which syncs between devices) and hands the job a ctx
+ * that refuses to write once the claim is lost.
  */
-export const BUSY_MESSAGE =
-  "A sync or import is already running. Wait for it to finish, then try again.";
+export const BUSY_MESSAGE = SYNC_BUSY_MESSAGE;
 
-let busy = false;
+const lock = createSyncLock("monzo_sync_claim");
 
 /** What the sync in flight has reported so far, so every page can follow it, not only its starter. */
 export interface LiveSync {
@@ -22,22 +29,33 @@ const listeners = new Set<() => void>();
 
 const notify = () => listeners.forEach((l) => l());
 
-/** Runs `job` unless another job is running, in which case it throws {@link BUSY_MESSAGE}. */
-export async function runExclusive<T>(job: () => Promise<T>): Promise<T> {
-  if (busy) throw new Error(BUSY_MESSAGE);
-  busy = true;
-  live = IDLE;
-  notify();
-  try {
-    return await job();
-  } finally {
-    busy = false;
+// The lock's own flag changes (a run starts or ends in this tab) reach subscribers too.
+lock.subscribe(notify);
+
+/**
+ * Runs `job` under the lock, with the guarded ctx it hands over, unless another sync or import
+ * runs (in this tab, or in another tab or on another device): then it rejects with a
+ * `SyncBusyError`, which has `retryAfterMs` set when another tab or device holds the claim.
+ * `ctx` must be the raw host ctx. The job must finish everything it writes before it returns:
+ * the guarded ctx refuses writes once the run has ended.
+ */
+export async function runExclusive<T>(
+  ctx: AddonContext,
+  job: (locked: AddonContext) => Promise<T>
+): Promise<T> {
+  return lock.run(ctx, async (locked) => {
     live = IDLE;
     notify();
-  }
+    try {
+      return await job(locked);
+    } finally {
+      live = IDLE;
+      notify();
+    }
+  });
 }
 
-export const isBusy = () => busy;
+export const isBusy = () => lock.isBusy();
 
 /** The running sync's progress; empty when nothing runs (or the job is a CSV import). */
 export const liveSync = () => live;

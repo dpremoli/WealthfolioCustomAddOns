@@ -116,11 +116,11 @@ describe("startAutoSync scheduler", () => {
   });
 
   it("logs a payment that was linked with the account that received the money", async () => {
-    vi.mocked(syncCashIsaFromBank).mockResolvedValueOnce({ created: 0, linked: 0, removed: 0, diverted: 1, unmatched: [], failed: [] });
+    vi.mocked(syncCashIsaFromBank).mockResolvedValueOnce({ created: 0, linked: 0, removed: 0, diverted: 1, cleaned: 0, unmatched: [], failed: [] });
     const ctx = makeCtx({ autoSync: false, connections: [], lastSyncByConn: {} });
     handle = startAutoSync(ctx);
     await vi.advanceTimersByTimeAsync(STARTUP_DELAY_MS);
-    expect(ctx.api.logger.info).toHaveBeenCalledWith(expect.stringContaining("linked 1 bank transfer with the Trading 212 account that received the money"));
+    expect(ctx.api.logger.info).toHaveBeenCalledWith(expect.stringContaining("linked 1 bank transfer to a match in Invest or the Stocks ISA instead"));
   });
 
   it("still syncs when the Cash ISA step fails", async () => {

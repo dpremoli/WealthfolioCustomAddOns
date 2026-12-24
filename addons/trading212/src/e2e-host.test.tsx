@@ -796,22 +796,24 @@ describe("a bank payment quoting the Cash ISA's reference whose money landed in 
   const ALL = ["acc-inv", CASH_ISA, BANK];
 
   /** Invest (Trading 212 account 11), a Cash ISA account and a bank account; the export has one deposit, 2 days ago at 08:00 UTC. */
-  async function world(opts: { refs?: boolean; cashIsa?: boolean } = {}) {
+  async function world(opts: { refs?: boolean; cashIsa?: boolean; currency?: string; archivedBank?: boolean } = {}) {
+    const ccy = opts.currency ?? "GBP";
     const host = new FakeWealthfolio([
-      { id: "acc-inv", name: "Trading 212 (Invest)", currency: "GBP", trackingMode: "TRANSACTIONS", provider: "trading212-addon", providerAccountId: "11" },
+      { id: "acc-inv", name: "Trading 212 (Invest)", currency: ccy, trackingMode: "TRANSACTIONS", provider: "trading212-addon", providerAccountId: "11" },
       ...(opts.cashIsa === false
         ? []
         : [{ id: CASH_ISA, name: "Cash ISA", accountType: "CASH", currency: "GBP", provider: "trading212-addon", providerAccountId: "t212-cash-isa" }]),
-      { id: BANK, name: "Bank", accountType: "CASH", currency: "GBP" },
+      { id: BANK, name: "Bank", accountType: "CASH", currency: ccy, ...(opts.archivedBank ? { isArchived: true } : {}) } as never,
     ]);
     connect(host, [CONNS[0]!]);
     if (opts.refs !== false) await setCashIsaRefs(host.ctx, [REF]);
-    installTrading212(host, { t212_auth_inv: { csv: [HDR, deposit("DEP-X", 2, 640)], positions: [] } }, () => host.cash("acc-inv"));
+    const dep = row({ Action: "Deposit", Time: `${day(2)}T08:00:00Z`, Total: 640, "Currency (Total)": ccy, ID: "DEP-X" });
+    installTrading212(host, { t212_auth_inv: { csv: [HDR, dep], positions: [] } }, () => host.cash("acc-inv"), () => ccy);
     forgetCashIsaLook();
-    const pay = async (time: string, comment = PAYEE) => {
+    const pay = async (time: string, comment = PAYEE, amount = 640) => {
       const before = new Set(host.rows().map((r) => r.id));
       await host.ctx.api.activities.import([
-        { accountId: BANK, activityType: "WITHDRAWAL", amount: 640, date: `${day(2)}T${time}.000Z`, comment, currency: "GBP", symbol: "$CASH-GBP", isValid: true, isDraft: false, forceImport: true } as never,
+        { accountId: BANK, activityType: "WITHDRAWAL", amount, date: `${day(2)}T${time}.000Z`, comment, currency: ccy, symbol: `$CASH-${ccy}`, isValid: true, isDraft: false, forceImport: true } as never,
       ]);
       return host.rows().find((r) => !before.has(r.id))!;
     };
@@ -822,6 +824,7 @@ describe("a bank payment quoting the Cash ISA's reference whose money landed in 
   it("one sync finishes the repair: bank and Invest linked, no Cash ISA row left, cash right", async () => {
     const { host, pay, net } = await world();
     const bank = await pay("07:55:00");
+    await pay("09:00:00", "Coffee", 3); // the bank has rows from after the deposit
     await syncCashIsaFromBank(host.ctx); // the bank look ran first: it wrote the Cash ISA's side
     expect(host.rows(CASH_ISA)).toHaveLength(1);
 
@@ -830,9 +833,9 @@ describe("a bank payment quoting the Cash ISA's reference whose money landed in 
     expect(host.rows(CASH_ISA)).toEqual([]);
     const invest = host.rows("acc-inv").find((r) => r.activityType === "TRANSFER_IN")!;
     expect(host.links).toEqual([[bank.id, invest.id]]);
-    expect(host.rows(BANK)).toMatchObject([{ id: bank.id, activityType: "TRANSFER_OUT" }]);
-    expect(net()).toBeCloseTo(0, 2);
-    expect(results.perAccount[0]!.log.join("\n")).toMatch(/Cash ISA: linked 1 bank transfer with the Trading 212 account that received the money/);
+    expect(host.rows(BANK).find((r) => r.id === bank.id)).toMatchObject({ activityType: "TRANSFER_OUT" });
+    expect(net()).toBeCloseTo(-3, 2); // only the coffee left the household
+    expect(results.perAccount[0]!.log.join("\n")).toMatch(/Cash ISA: linked 1 bank transfer to a match in Invest or the Stocks ISA instead/);
   });
 
   it("two equal payments, one to Invest and one to the Cash ISA, with no side yet: each ends at its own account", async () => {
@@ -855,6 +858,22 @@ describe("a bank payment quoting the Cash ISA's reference whose money landed in 
   ])("%s: bank rows quoting the number are linked with Invest as before", async (_name, opts, before) => {
     const { host, pay } = await world(opts);
     await before(host);
+    const bank = await pay("07:55:00");
+    await runSyncAll(host.ctx, {});
+    const invest = host.rows("acc-inv").find((r) => r.activityType === "TRANSFER_IN")!;
+    expect(host.links).toEqual([[bank.id, invest.id]]);
+  });
+
+  it("a EUR payment quoting the reference, with a EUR Invest deposit, is linked: the GBP Cash ISA step would not look at it", async () => {
+    const { host, pay } = await world({ currency: "EUR" });
+    const bank = await pay("07:55:00");
+    await runSyncAll(host.ctx, {});
+    const invest = host.rows("acc-inv").find((r) => r.activityType === "TRANSFER_IN")!;
+    expect(host.links).toEqual([[bank.id, invest.id]]);
+  });
+
+  it("a payment from an archived bank account is linked too: the Cash ISA step ignores that account", async () => {
+    const { host, pay } = await world({ archivedBank: true });
     const bank = await pay("07:55:00");
     await runSyncAll(host.ctx, {});
     const invest = host.rows("acc-inv").find((r) => r.activityType === "TRANSFER_IN")!;

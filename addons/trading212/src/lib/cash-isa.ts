@@ -1,4 +1,4 @@
-import type { ActivityImport, AddonContext } from "@wealthfolio/addon-sdk";
+import type { Account, ActivityImport, AddonContext } from "@wealthfolio/addon-sdk";
 import {
   MOVE_MATCH_WINDOW_MS,
   T212_CASH_ISA_PROVIDER_ID,
@@ -19,13 +19,16 @@ import {
   trading212Refs,
   withoutUnsaved,
   type ImportLedger,
+  type MoveRow,
   type RefusedRows,
   type UnsavedRow,
 } from "@wf-addons/kit";
 import { PROVIDER } from "../constants";
 import {
   bankRefNote,
+  cashIsaBankRows,
   confirmWrittenSides,
+  confirmedSideRows,
   quotesRef,
   bankLookSignature,
   syncBankSides,
@@ -173,7 +176,7 @@ export async function syncCashIsaFromBank(ctx: AddonContext): Promise<BankRefOut
   // Remembered only when the look changed nothing, so the next one sees the result of this one.
   // A look that fails every time (a row Wealthfolio refuses) is thereby repeated once an hour.
   lastLook =
-    signature && outcome && outcome.created === 0 && outcome.removed === 0 && outcome.linked === 0 && outcome.diverted === 0
+    signature && outcome && outcome.created === 0 && outcome.removed === 0 && outcome.linked === 0 && outcome.diverted === 0 && outcome.cleaned === 0
       ? { signature, at: Date.now() }
       : null;
   return outcome;
@@ -191,11 +194,12 @@ export async function syncCashIsaUnderLock(locked: AddonContext): Promise<BankRe
   return found.account ? syncBankSides(locked, found.account.id, state.refs) : null;
 }
 
-/** The Cash ISA's bank references in use: none when no reference is saved, the Cash ISA was removed or has no account. */
-export async function activeCashIsaRefs(ctx: AddonContext): Promise<string[]> {
+/** The bank rows the Cash ISA step looks at (see `cashIsaBankRows`): none when no reference is saved, the Cash ISA was removed or has no account. */
+export async function cashIsaStepRows(ctx: AddonContext, accounts: Account[]): Promise<(r: MoveRow) => boolean> {
   const { refs, removed } = await getCashIsaState(ctx);
-  if (removed || !refs?.length) return [];
-  return (await findCashIsa(ctx, await ctx.api.accounts.getAll())).account ? refs : [];
+  if (removed || !refs?.length) return () => false;
+  const { account } = await findCashIsa(ctx, accounts);
+  return account ? cashIsaBankRows(accounts, account, refs) : () => false;
 }
 
 /** Whether `account` is the Cash account this add-on created for the Cash ISA. */
@@ -324,7 +328,9 @@ async function importRows(
     accountId,
   );
   const { present } = reconciled;
-  const { toImport, adopted, adoptedRows } = adoptUntrackedRows(reconciled.toImport, existing, reconciled.ledger, accountId, {
+  // A row an earlier export already confirmed is that export's, even though the ledger skips ids in this one: never adopt it twice.
+  const confirmed = await confirmedSideRows(ctx);
+  const { toImport, adopted, adoptedRows } = adoptUntrackedRows(reconciled.toImport, existing.filter((e) => !confirmed.has(e.id)), reconciled.ledger, accountId, {
     equivalents: { DEPOSIT: ["TRANSFER_IN"], WITHDRAWAL: ["TRANSFER_OUT"] },
     // The two legs of a move can be dated days apart; a transfer made by hand carries one date.
     windowMs: MOVE_MATCH_WINDOW_MS,

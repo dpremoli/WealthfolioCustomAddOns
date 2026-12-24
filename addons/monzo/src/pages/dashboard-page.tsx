@@ -72,12 +72,12 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
             Import CSV
           </Button>
           <Button className="flex-1 sm:flex-none" onClick={sync} disabled={!canSync}>
-            {isSyncing ? (
+            {isSyncing || isBusy ? (
               <Icons.Spinner size={16} className="me-1 animate-spin" aria-hidden="true" />
             ) : (
               <Icons.Refresh size={16} className="me-1" weight="duotone" aria-hidden="true" />
             )}
-            {isSyncing ? "Syncing…" : "Sync now"}
+            {isSyncing ? "Syncing…" : isBusy ? "Busy…" : "Sync now"}
           </Button>
         </>
       }
@@ -104,8 +104,9 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
       {autoSyncError && !failure && (
         <Notice tone="warning" title="Automatic sync failed">
           The last automatic sync ({relativeTime(autoSyncError.at)}) failed: {autoSyncError.message}{" "}
-          {!autoSyncError.slow &&
-            "Press Sync now to see the details, or check the connection in Settings."}
+          {autoSyncError.slow
+            ? "It tries again by itself."
+            : "Press Sync now to see the details, or check the connection in Settings."}
         </Notice>
       )}
 

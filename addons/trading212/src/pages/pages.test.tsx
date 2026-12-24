@@ -408,7 +408,7 @@ describe("pages (smoke)", () => {
     });
 
     const first = renderPage(DashboardPage, ctx);
-    const button = async () => (await screen.findByRole("button", { name: /Sync now|Syncing/ })) as HTMLButtonElement;
+    const button = async () => (await screen.findByRole("button", { name: /Sync now|Syncing|Busy/ })) as HTMLButtonElement;
     await waitFor(async () => expect((await button()).disabled).toBe(false));
     fireEvent.click(await button());
     await fetching;
@@ -421,6 +421,20 @@ describe("pages (smoke)", () => {
 
     release();
     await waitFor(async () => expect((await button()).disabled).toBe(false));
+  });
+
+  it("dashboard: the Sync button says Busy while something other than a sync holds the lock", async () => {
+    const { ctx } = makeCtx();
+    let release!: () => void;
+    renderPage(DashboardPage, ctx);
+    await screen.findByRole("button", { name: /Sync now/ });
+    const job = lock.run(ctx, () => new Promise<void>((r) => (release = r)));
+    const busy = (await screen.findByRole("button", { name: /Busy/ })) as HTMLButtonElement;
+    expect(busy.disabled).toBe(true);
+    await waitFor(() => expect(release).toBeDefined());
+    release();
+    await job;
+    expect(await screen.findByRole("button", { name: /Sync now/ })).toBeTruthy();
   });
 
   it("cash isa import: the Import button is disabled while a sync holds the lock in this tab, and a refusal is a calm status notice", async () => {

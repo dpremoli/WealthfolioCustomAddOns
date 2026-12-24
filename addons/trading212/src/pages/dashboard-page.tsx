@@ -177,8 +177,8 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
               Settings
             </Button>
             <Button className="flex-1 sm:flex-none" onClick={handleSync} disabled={!canSync}>
-              <Icons.Refresh size={16} className={`me-1 ${isSyncing ? "animate-spin" : ""}`} weight="duotone" aria-hidden="true" />
-              {isSyncing ? "Syncing…" : "Sync now"}
+              <Icons.Refresh size={16} className={`me-1 ${isSyncing || isBusy ? "animate-spin" : ""}`} weight="duotone" aria-hidden="true" />
+              {isSyncing ? "Syncing…" : isBusy ? "Busy…" : "Sync now"}
             </Button>
           </>
         }

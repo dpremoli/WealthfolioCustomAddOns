@@ -371,6 +371,12 @@ never a separate fee.
 
 ---
 
+## Upgrading to 2.8.4
+
+- **Only one sync or import runs at a time**, across tabs and devices, so two running at once can no
+  longer store the same activity twice. A second one is refused and says when to try again.
+- Reload Wealthfolio in every open tab after updating: a tab still on the old version doesn't know about this.
+
 ## Upgrading to 2.8.2
 
 - **A short connection drop no longer fails an account.** If Wealthfolio loses its server during a sync (a phone or laptop waking up, a flaky network), the add-on tries again for up to about 90 seconds; requests to Trading 212 are retried for about 14. It never blindly sends activities again after a drop: it reads the account, records what was stored, and the next sync adds anything missing.

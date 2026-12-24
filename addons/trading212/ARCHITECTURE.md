@@ -342,7 +342,10 @@ writing once the claim is lost). `runSyncAll` is `lock.run(ctx, locked => syncCo
 so settings, connections and watermarks are read under it, and `importCashIsa` (first-time account
 creation included) and the Cash ISA bank step use it too. New writers of activities go through the
 lock, with the guarded ctx it hands over; never take it from inside a locked run, it would refuse
-itself. A refused or stopped run rejects with `SyncBusyError`: the dashboard shows it as a notice
+itself. A claim read that fails before a guarded write is retried while the lease lasts, and the claim is renewed
+after a long retry before the write goes through; an expired claim that is still ours is released. Every run saves the dashboard's steps under
+the lock. `removeConnection` and `resetConnectionSyncState` (the UI's) run under the lock too; the plain `resetSyncState` is for code already inside a run.
+A refused or stopped run rejects with `SyncBusyError`: the dashboard shows it as a notice
 (`useSync` is also busy while the lock is), `startAutoSync` logs it and looks again once after the
 other claim's lease. Monzo has its own lock and key; the two add-ons do not lock each other out.
 

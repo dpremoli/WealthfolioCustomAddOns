@@ -46,6 +46,14 @@ export class SyncBusyError extends Error {
   }
 }
 
+/**
+ * What a settings button (Remove, Reset, Disconnect) says when the lock turned it away: the refusal's
+ * own text, or, when it was stopped partway (`reason` "lost"), that pressing the button again finishes it.
+ */
+export function actionRefusalText(err: SyncBusyError, button: string): string {
+  return err.reason === "lost" ? `Stopped partway. Press ${button} again to finish.` : err.message;
+}
+
 export interface SyncLock {
   /**
    * `ctx` is the raw host context (never one that retries). The job gets a guarded copy of it:
@@ -256,6 +264,12 @@ export function createSyncLock(storageKey: string): SyncLock {
       }
       const raw = await readClaim();
       checkKnown();
+      // The read may have retried for minutes: renew now if the lease is old, so the call does not
+      // start with almost none of it left.
+      if (leaseStart !== null && elapsedSince(leaseStart) >= INLINE_RENEW_MS) {
+        await renew();
+        checkKnown();
+      }
       if (!isMine(raw)) {
         markLost();
         throw lostError();

@@ -461,6 +461,27 @@ describe("pages (smoke)", () => {
     expect(screen.queryByText("Import failed")).toBeNull();
   });
 
+  it("settings: a Reset refused by the sync lock is a titled, calm notice, and nothing is reset", async () => {
+    const { ctx, storage } = makeCtx({ secrets: V1() });
+    renderPage(SettingsPage, ctx);
+    await waitFor(() => expect(screen.getAllByText("Invest").length).toBeGreaterThan(0));
+    storage.set("t212_sync_c1", JSON.stringify({ lastSync: "2026-01-01T00:00:00.000Z", importedRefs: [] }));
+    let release!: () => void;
+    let holder!: Promise<void>;
+    act(() => {
+      holder = lock.run(ctx, () => new Promise<void>((r) => (release = r)));
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: "Reset" })[0]!);
+    fireEvent.click((await screen.findAllByRole("button", { name: "Reset" })).at(-1)!);
+    await screen.findByText("Not reset");
+    expect(screen.getByText(/already running/)).toBeTruthy();
+    expect(storage.has("t212_sync_c1")).toBe(true);
+    await act(async () => {
+      release();
+      await holder;
+    });
+  });
+
   it("dashboard: no card account card while card extraction is off", async () => {
     const { ctx } = dashboardCtx(false);
     renderPage(DashboardPage, ctx);

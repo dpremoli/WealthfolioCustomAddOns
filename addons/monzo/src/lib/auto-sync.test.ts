@@ -291,10 +291,30 @@ describe("startAutoSync", () => {
       expect(t.storage.has(KEY_AUTO_SYNC_ERROR), "two refusals: nothing shown yet").toBe(false);
       await vi.advanceTimersByTimeAsync(CHECK_INTERVAL_MS);
       expect(runSyncMock).toHaveBeenCalledTimes(3);
-      expect(JSON.parse(t.storage.get(KEY_AUTO_SYNC_ERROR)!).message).toMatch(/^Not started: Wealthfolio answered too slowly/);
+      expect(JSON.parse(t.storage.get(KEY_AUTO_SYNC_ERROR)!)).toMatchObject({
+        message: "Wealthfolio answered too slowly.",
+        slow: true,
+      });
       // No 6 h back-off: the next hourly check goes on trying.
       await vi.advanceTimersByTimeAsync(CHECK_INTERVAL_MS);
       expect(runSyncMock).toHaveBeenCalledTimes(4);
+    });
+
+    it("does not let a too-slow text overwrite a real failure: a failure ends the streak", async () => {
+      const slow = () => new SyncBusyError("Wealthfolio answered too slowly.", undefined, "slow");
+      runSyncMock
+        .mockRejectedValueOnce(slow())
+        .mockRejectedValueOnce(slow())
+        .mockRejectedValueOnce(new Error("Monzo refused access"))
+        .mockRejectedValue(slow());
+      const t = setup();
+      handle = startAutoSync(t.ctx);
+      await vi.advanceTimersByTimeAsync(STARTUP_DELAY_MS + 2 * CHECK_INTERVAL_MS);
+      expect(JSON.parse(t.storage.get(KEY_AUTO_SYNC_ERROR)!).message).toBe("Monzo refused access");
+      // The failure backs off for 6 h; the first slow refusal after it is the first of a new streak.
+      await vi.advanceTimersByTimeAsync(MIN_SYNC_GAP_MS + CHECK_INTERVAL_MS);
+      expect(runSyncMock.mock.calls.length).toBeGreaterThanOrEqual(4);
+      expect(JSON.parse(t.storage.get(KEY_AUTO_SYNC_ERROR)!).message).toBe("Monzo refused access");
     });
 
     it("counts too-slow refusals again from zero after a sync that ran", async () => {

@@ -92,6 +92,7 @@ export {
 } from "./move-match";
 export { startBackgroundChecks, type BackgroundChecksOptions } from "./scheduler";
 export {
+  actionRefusalText,
   LEASE_MS,
   RENEW_MS,
   SYNC_BUSY_MESSAGE,

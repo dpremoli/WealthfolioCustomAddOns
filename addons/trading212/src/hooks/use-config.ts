@@ -97,10 +97,12 @@ export async function removeConnection(ctx: AddonContext, id: string): Promise<v
     const conns = await getConnections(locked);
     const conn = conns.find((c) => c.id === id);
     if (conn?.cardAccountId) await deleteOrphanedFunding(locked, conn.cardAccountId, conn.accountId);
-    await saveConnections(locked, conns.filter((c) => c.id !== id));
-    await resetSyncState(locked, id);
+    // The key goes first: a stop partway then leaves a row the user can remove again (it fails to sync,
+    // and Remove works), not an API key nobody lists any more.
     await locked.api.secrets.delete(authSecretKey(id));
     await locked.api.secrets.delete(pendingAuthSecretKey(id));
+    await saveConnections(locked, conns.filter((c) => c.id !== id));
+    await resetSyncState(locked, id);
   });
 }
 

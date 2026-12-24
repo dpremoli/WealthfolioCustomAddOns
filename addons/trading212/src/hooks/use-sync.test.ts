@@ -1899,6 +1899,44 @@ describe("useSync — the sync lock", () => {
     await waitFor(() => expect(late.result.current.isSyncing).toBe(false));
   });
 
+  it("saves the steps of a sync that no page started (the automatic one) too, inside the lock", async () => {
+    const { ctx, storage } = makeCtx({});
+    await runSyncAll(ctx as never);
+    const saved = JSON.parse(storage.get(KEYS.lastSteps) ?? "[]") as { message: string; status: string }[];
+    expect(saved.length).toBeGreaterThan(0);
+    expect(saved.at(-1)!.status).toBe("done");
+    expect(saved[0]!.message).toMatch(/^Trading 212/);
+  });
+
+  it("keeps the original error through a second refusal in a row", async () => {
+    const { ctx } = makeCtx({ connections: [] });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const page = renderHook(() => useSync(ctx as any));
+    await act(async () => {
+      await page.result.current.syncAll();
+    });
+    const failure = page.result.current.error;
+    expect(failure).toMatch(/No accounts connected/);
+    let release!: () => void;
+    let holder!: Promise<void>;
+    act(() => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      holder = lock.run(ctx as any, () => new Promise<void>((r) => (release = r)));
+    });
+    await waitFor(() => expect(page.result.current.isBusy).toBe(true));
+    for (let i = 0; i < 2; i++) {
+      await act(async () => {
+        await page.result.current.syncAll();
+      });
+      expect(page.result.current.errorIsBusy).toBe(true);
+      expect(page.result.current.previousError, `refusal ${i + 1}`).toBe(failure);
+    }
+    release();
+    await act(async () => {
+      await holder;
+    });
+  });
+
   it("only disables the button while an import holds the lock: no sync is shown as running, and the steps stay", async () => {
     const { ctx } = makeCtx({});
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

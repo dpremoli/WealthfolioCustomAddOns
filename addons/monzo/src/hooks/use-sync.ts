@@ -12,6 +12,7 @@ import { loadLastSyncView, runSync, saveLastSyncView } from "../lib/sync";
 import type { SyncPhaseId, SyncResult } from "../types";
 
 interface SyncState {
+  /** This hook's own run is in flight. */
   isSyncing: boolean;
   lastResult: SyncResult | null;
   error: string | null;
@@ -150,7 +151,7 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
         errorIsBusy: busyErr,
         errorRunStopped: busyErr && started,
         retryAfterMs: busyErr ? (err.retryAfterMs ?? null) : null,
-        previousError: refused && !before.errorIsBusy ? before.error : null,
+        previousError: refused ? (before.errorIsBusy ? before.previousError : before.error) : null,
       }));
     } finally {
       ranHere.current = false;
@@ -160,12 +161,15 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
   // While a run started elsewhere (the automatic sync, another page) is in flight, show that
   // run's progress: the steps held here are an older sync's.
   // (A CSV import holding the lock reports nothing: the steps already on screen stay.)
-  const elsewhere = busy && !state.isSyncing && live.steps.length > 0;
+  const elsewhere = live.running && !state.isSyncing;
   return {
     ...state,
     progress: elsewhere ? live.progress : state.progress,
     steps: elsewhere ? live.steps : state.steps,
-    isSyncing: state.isSyncing || busy,
+    // `isBusy` disables buttons (any sync or import holds the lock in this tab); `isSyncing` is a sync
+    // actually running, here or elsewhere in this tab (not a CSV import, nor a run still settling its claim).
+    isSyncing: state.isSyncing || live.running,
+    isBusy: state.isSyncing || busy,
     sync,
   };
 }

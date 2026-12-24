@@ -1,6 +1,13 @@
 import type { AddonContext } from "@wealthfolio/addon-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LEASE_MS, RENEW_MS, SYNC_BUSY_MESSAGE, SyncBusyError, createSyncLock } from "./sync-lock";
+import {
+  LEASE_MS,
+  RENEW_MS,
+  SYNC_BUSY_MESSAGE,
+  SyncBusyError,
+  actionRefusalText,
+  createSyncLock,
+} from "./sync-lock";
 
 const KEY = "test_sync_claim";
 const SETTLE = 2000;
@@ -716,6 +723,37 @@ describe("sync lock guarded ctx", () => {
     expect(host.import).not.toHaveBeenCalled();
   });
 
+  it("renews after a long claim-read retry, before the import is let through", async () => {
+    const store = makeStore();
+    const t = store.tab("a");
+    const { ctx, host } = hostCtx(t.ctx);
+    const gate = deferred();
+    const p = createSyncLock(KEY).run(ctx, async (locked) => {
+      await gate.promise;
+      await locked.api.activities.import([]);
+      return "done";
+    });
+    await tick(SETTLE + 1000); // about 3 s: the holder's reads and writes start to fail
+    const fail = () => {
+      throw new Error("Failed to fetch");
+    };
+    t.hooks.get = fail;
+    t.hooks.beforeSet = fail;
+    gate.resolve();
+    await tick(147_000); // 150 s: the retries went on, the lease is nearly 150 s old
+    expect(host.import).not.toHaveBeenCalled();
+    t.hooks.get = undefined;
+    t.hooks.beforeSet = undefined;
+    const setsBefore = store.calls.filter((c) => c === "a:set").length;
+    await tick(4000); // the next retry reads at about 153 s
+    await expect(p).resolves.toBe("done");
+    expect(host.import).toHaveBeenCalledTimes(1);
+    expect(
+      store.calls.filter((c) => c === "a:set").length,
+      "the claim was renewed before the import started"
+    ).toBeGreaterThan(setsBefore);
+  });
+
   it("waits for a renewal in flight before it releases, so a late write leaves no dead claim", async () => {
     const store = makeStore();
     const a = store.tab("a");
@@ -926,5 +964,14 @@ describe("sync lock guarded ctx", () => {
     expect(lastAllowedAge).toBeLessThan(takerStartedAt!);
     gate.resolve();
     expect(await holderSeen).toBeInstanceOf(SyncBusyError);
+  });
+});
+
+describe("actionRefusalText", () => {
+  it("says what a refusal says, and for a stop partway that the button finishes it", () => {
+    const refused = new SyncBusyError("A sync or import is already running in another tab.", 1, "elsewhere");
+    expect(actionRefusalText(refused, "Remove")).toBe(refused.message);
+    const lost = new SyncBusyError("Stopped partway: another tab took over.", undefined, "lost");
+    expect(actionRefusalText(lost, "Remove")).toBe("Stopped partway. Press Remove again to finish.");
   });
 });

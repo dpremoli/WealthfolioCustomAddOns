@@ -263,7 +263,7 @@ describe("useSync", () => {
     act(() => {
       holder = runExclusive(t.ctx, () => new Promise<void>((r) => (release = r)));
     });
-    await waitFor(() => expect(result.current.isSyncing).toBe(true));
+    await waitFor(() => expect(result.current.isBusy).toBe(true));
     await act(async () => {
       await result.current.sync();
     });
@@ -272,6 +272,53 @@ describe("useSync", () => {
     expect(result.current.previousError).toBe(failure);
     expect(result.current.lastResult).toEqual(saved.result);
     expect(result.current.steps).toEqual(stepsBefore);
+    release();
+    await act(async () => {
+      await holder;
+    });
+  });
+
+  it("is busy but not syncing while a CSV import holds the lock, and the old steps stay", async () => {
+    const t = setup();
+    await saveLastSyncView(t.ctx, saved);
+    const { result } = renderHook(() => useSync(t.ctx, { restore: true }));
+    await waitFor(() => expect(result.current.steps).toEqual(saved.steps));
+    let release!: () => void;
+    let holder!: Promise<void>;
+    act(() => {
+      holder = runExclusive(t.ctx, () => new Promise<void>((r) => (release = r)));
+    });
+    await waitFor(() => expect(result.current.isBusy).toBe(true));
+    expect(result.current.isSyncing, "an import is not a sync").toBe(false);
+    expect(result.current.steps).toEqual(saved.steps);
+    release();
+    await act(async () => {
+      await holder;
+    });
+    await waitFor(() => expect(result.current.isBusy).toBe(false));
+  });
+
+  it("keeps the original error through a second refusal in a row", async () => {
+    const t = setup({ fail: true });
+    const { result } = renderHook(() => useSync(t.ctx));
+    await act(async () => {
+      await result.current.sync();
+    });
+    const failure = result.current.error;
+    expect(failure).toBeTruthy();
+    let release!: () => void;
+    let holder!: Promise<void>;
+    act(() => {
+      holder = runExclusive(t.ctx, () => new Promise<void>((r) => (release = r)));
+    });
+    await waitFor(() => expect(result.current.isBusy).toBe(true));
+    for (let i = 0; i < 2; i++) {
+      await act(async () => {
+        await result.current.sync();
+      });
+      expect(result.current.errorIsBusy).toBe(true);
+      expect(result.current.previousError, `refusal ${i + 1}`).toBe(failure);
+    }
     release();
     await act(async () => {
       await holder;

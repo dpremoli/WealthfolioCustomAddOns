@@ -89,10 +89,12 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
     tick: (t) => void tick(t),
     isStopped: () => stopped,
     // Wealthfolio keeps answering too slowly: say so on the dashboard (no back-off: the next check tries again).
-    onSlow: (err) =>
+    onSlow: () =>
       jsonStore(ctx.api.storage).set(KEY_AUTO_SYNC_ERROR, {
         at: new Date().toISOString(),
-        message: err.message,
+        // Without a next step of its own ("try again in a minute"): the next check is automatic.
+        message: "Wealthfolio answered too slowly.",
+        slow: true,
       }),
   });
 
@@ -143,6 +145,7 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
       // Another sync (a manual one, or one in another tab or on another device) holds the lock, or
       // took this one over: not a failure, no stored error, no back-off.
       if (busyRelook.handle(trigger, err)) return;
+      busyRelook.ok(); // a real failure ends a streak of "too slow"
       notBefore = Date.now() + MIN_SYNC_GAP_MS;
       ctx.api.logger.error(`[auto-sync] ${trigger} failed: ${message}`);
       await store
@@ -173,11 +176,11 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
 export async function loadAutoSyncError(
   ctx: AddonContext,
   lastRun: string | null | undefined,
-): Promise<{ at: string; message: string } | null> {
-  const e = await jsonStore(ctx.api.storage).get<{ at?: string; message?: string } | null>(
+): Promise<{ at: string; message: string; slow?: boolean } | null> {
+  const e = await jsonStore(ctx.api.storage).get<{ at?: string; message?: string; slow?: boolean } | null>(
     KEY_AUTO_SYNC_ERROR,
     null,
   );
   if (!e?.at || !e.message) return null;
-  return lastRun && Date.parse(lastRun) >= Date.parse(e.at) ? null : { at: e.at, message: e.message };
+  return lastRun && Date.parse(lastRun) >= Date.parse(e.at) ? null : { at: e.at, message: e.message, ...(e.slow ? { slow: true } : {}) };
 }

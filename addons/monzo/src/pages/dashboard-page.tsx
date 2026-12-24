@@ -17,11 +17,11 @@ const PHASES: SyncPhase<SyncPhaseId>[] = [
 ];
 
 export default function DashboardPage({ ctx }: AddonPageProps) {
-  const { isSyncing, lastResult, error, errorIsBusy, previousError, progress, steps, sync } =
+  const { isSyncing, isBusy, lastResult, error, errorIsBusy, previousError, progress, steps, sync } =
     useSync(ctx, { restore: true });
 
   const { data: status } = useQuery({
-    queryKey: ["monzo_status", isSyncing],
+    queryKey: ["monzo_status", isBusy],
     queryFn: async () => {
       await ensureMigrated(ctx);
       return getConnectionStatus(ctx);
@@ -29,7 +29,7 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
   });
 
   const { data: lastSyncIso } = useQuery({
-    queryKey: ["monzo_last_run", isSyncing],
+    queryKey: ["monzo_last_run", isBusy],
     queryFn: async () => {
       const store = jsonStore(ctx.api.storage);
       // KEY_LAST_RUN is when the sync finished; the watermark is the fallback (v1 data).
@@ -41,7 +41,7 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
   });
 
   const { data: autoSyncError } = useQuery({
-    queryKey: ["monzo_auto_sync_error", isSyncing, lastSyncIso],
+    queryKey: ["monzo_auto_sync_error", isBusy, lastSyncIso],
     queryFn: () => loadAutoSyncError(ctx, lastSyncIso),
   });
 
@@ -49,7 +49,7 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
   const openImport = () => ctx.api.navigation.navigate(addonRoute(ADDON_ID, "import"));
 
   const connected = !!status?.connected;
-  const canSync = connected && !isSyncing;
+  const canSync = connected && !isBusy;
   // Decided from the error text: worth a link to Settings when it is about the connection. A
   // refusal or stop by the sync lock is not about the connection, whatever its wording.
   // A refusal never hides what was on screen: the error from before it stays, with the notice.
@@ -104,7 +104,8 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
       {autoSyncError && !failure && (
         <Notice tone="warning" title="Automatic sync failed">
           The last automatic sync ({relativeTime(autoSyncError.at)}) failed: {autoSyncError.message}{" "}
-          Press Sync now to see the details, or check the connection in Settings.
+          {!autoSyncError.slow &&
+            "Press Sync now to see the details, or check the connection in Settings."}
         </Notice>
       )}
 

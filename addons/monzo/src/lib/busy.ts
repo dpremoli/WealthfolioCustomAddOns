@@ -20,10 +20,12 @@ const lock = createSyncLock("monzo_sync_claim");
 
 /** What the sync in flight has reported so far, so every page can follow it, not only its starter. */
 export interface LiveSync {
+  /** A sync (not a CSV import, nor a run still settling its claim) is running in this tab. */
+  running: boolean;
   progress: SyncProgress<SyncPhaseId> | null;
   steps: SyncStep<SyncPhaseId>[];
 }
-const IDLE: LiveSync = { progress: null, steps: [] };
+const IDLE: LiveSync = { running: false, progress: null, steps: [] };
 let live: LiveSync = IDLE;
 const listeners = new Set<() => void>();
 
@@ -60,9 +62,15 @@ export const isBusy = () => lock.isBusy();
 /** The running sync's progress; empty when nothing runs (or the job is a CSV import). */
 export const liveSync = () => live;
 
+/** Marks a sync (not an import) as running, steps empty, once it holds the lock. */
+export function startLive(): void {
+  live = { running: true, progress: null, steps: [] };
+  notify();
+}
+
 /** Records a progress event of the running sync for {@link liveSync}. */
 export function publishProgress(p: SyncProgress<SyncPhaseId>): void {
-  live = { progress: p, steps: appendStep(live.steps, p) };
+  live = { running: true, progress: p, steps: appendStep(live.steps, p) };
   notify();
 }
 

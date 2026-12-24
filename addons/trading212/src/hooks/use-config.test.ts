@@ -109,6 +109,33 @@ describe("connection CRUD (storage layout)", () => {
     expect(await getConnections(w.ctx)).toEqual([]);
   });
 
+  it("removeConnection deletes the API key before it drops the row, and a row left without its key can be removed", async () => {
+    const w = makeCtx();
+    await addConnection(w.ctx, { id: "a", name: "Invest", accountId: "acc-1" });
+    w.secrets.set("t212_auth_a", "Zm9vOmJhcg==");
+    const order: string[] = [];
+    const { set, delete: del } = w.ctx.api.storage;
+    const secretDelete = w.ctx.api.secrets.delete;
+    w.ctx.api.secrets.delete = async (k: string) => {
+      order.push(`secret ${k}`);
+      return secretDelete(k);
+    };
+    w.ctx.api.storage.set = async (k: string, v: string) => {
+      order.push(`set ${k}`);
+      return set(k, v);
+    };
+    w.ctx.api.storage.delete = del;
+    await removeConnection(w.ctx, "a");
+    expect(order.indexOf("secret t212_auth_a")).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf("secret t212_auth_a")).toBeLessThan(order.indexOf("set t212_connections"));
+
+    // What a stop between the two leaves: the row, without its key.
+    await addConnection(w.ctx, { id: "b", name: "ISA", accountId: "acc-2" });
+    expect(w.secrets.has("t212_auth_b")).toBe(false);
+    await removeConnection(w.ctx, "b");
+    expect(await getConnections(w.ctx)).toEqual([]);
+  });
+
   it("keeps sync state in storage", async () => {
     const { ctx, storage, secrets } = makeCtx();
     await setLastSync(ctx, "a", "2026-01-01T00:00:00.000Z");

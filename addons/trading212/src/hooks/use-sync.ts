@@ -1463,13 +1463,17 @@ export function runSyncAll(ctx: AddonContext, opts: RunSyncOptions = {}): Promis
     // Every page of this tab can follow this sync (see `liveSync`), not only whoever started it.
     startLive();
     try {
-      return await syncConnections(locked, {
+      const result = await syncConnections(locked, {
         ...opts,
         onProgress: (p) => {
           publishProgress(labelled(p));
           opts.onProgress?.(p);
         },
       });
+      // Whoever started it (a page, or the automatic sync), the dashboard shows these steps next. Kept
+      // under the lock, with the guarded ctx: a sync that was taken over saves nothing.
+      await saveLastSteps(withRetries(locked), markLastDone(liveSync().steps));
+      return result;
     } finally {
       endLive();
     }
@@ -1623,8 +1627,6 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
       progress: null,
       steps: [],
     }));
-    // The same step list the state holds, kept here too so it can be saved when done.
-    let steps: KitSyncStep<SyncPhaseId>[] = [];
     let started = false;
     try {
       const results = await runSyncAll(ctx, {
@@ -1632,7 +1634,6 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
         onProgress: ({ accountName, ...p }) => {
           started = true;
           const progress = labelled({ accountName, ...p });
-          steps = appendStep(steps, progress);
           setState((s) => ({
             ...s,
             progress,
@@ -1640,9 +1641,6 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
           }));
         },
       });
-      steps = markLastDone(steps);
-      // After the lock, with the outer ctx: only what the dashboard displays.
-      await saveLastSteps(withRetries(ctx), steps);
       // Mark the last step as done so the timeline shows a final check on every node.
       setState((s) => ({
         ...s,
@@ -1667,7 +1665,7 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
         error: (err as Error).message,
         errorIsBusy: busyErr,
         errorRunStopped: busyErr && started,
-        previousError: refused && !before.errorIsBusy ? before.error : null,
+        previousError: refused ? (before.errorIsBusy ? before.previousError : before.error) : null,
       }));
     } finally {
       ranHere.current = false;

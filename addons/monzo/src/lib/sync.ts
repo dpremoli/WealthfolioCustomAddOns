@@ -59,7 +59,7 @@ import {
   mapTransactionToActivity,
   tallyByCategory,
 } from "./mapper";
-import { publishProgress, runExclusive } from "./busy";
+import { publishProgress, runExclusive, startLive } from "./busy";
 import { MonzoClient, isHistoryRefusal } from "./monzo-client";
 import { accountTypeIssueText, accountTypeIssues } from "./accounts";
 import { ensureMigrated } from "./migrate";
@@ -338,6 +338,7 @@ export function runSync(
   afterwards: (result: SyncResult, locked: AddonContext) => Promise<void> = async () => {}
 ): Promise<SyncResult> {
   return runExclusive(ctx, async (locked) => {
+    startLive();
     const result = await syncAll(locked, (p) => {
       publishProgress(p);
       onProgress(p);

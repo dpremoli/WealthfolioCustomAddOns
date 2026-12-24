@@ -58,6 +58,8 @@ interface WrittenSide {
   row?: string;
   /** The Cash ISA export has this move too, so the row is no longer an assumption. */
   confirmed?: boolean;
+  /** The export row (its id in the import ledger) that confirmed it; absent for sides confirmed before 2.8.6. */
+  exportId?: string;
 }
 
 /** A bank move quoting the reference for which the Cash ISA export shows no equal amount. */
@@ -103,7 +105,7 @@ export interface BankRefOutcome {
   removed: number;
   /** Bank moves linked with an Invest or Stocks ISA row, because the money landed there instead (counted once, when linked). */
   diverted: number;
-  /** Cash ISA rows left behind by an earlier diversion and deleted now. Not reported, but it is a change. */
+  /** Cash ISA rows left behind (their bank transfer got linked to another account without this run) and deleted now. */
   cleaned: number;
   /** Bank moves the export covers without showing that amount. */
   unmatched: UnmatchedMove[];
@@ -133,6 +135,11 @@ export function bankRefNote(o: BankRefOutcome): string | null {
         `and removed any Cash ISA row added for ${o.diverted === 1 ? "it" : "them"} earlier.`,
     );
   }
+  if (o.cleaned > 0) {
+    parts.push(
+      `Cash ISA: removed ${plural(o.cleaned, "leftover row")}, because ${o.cleaned === 1 ? "its bank transfer is" : "their bank transfers are"} linked to another account.`,
+    );
+  }
   if (o.removed > 0) {
     parts.push(`Cash ISA: removed ${plural(o.removed, "row")} added from the bank's side, because the export shows a different amount.`);
   }
@@ -151,10 +158,15 @@ export function getUnmatchedMoves(ctx: AddonContext): Promise<UnmatchedMove[]> {
   return jsonStore(ctx.api.storage).get<UnmatchedMove[]>(UNMATCHED_KEY, []);
 }
 
-/** The Cash ISA rows an earlier import already confirmed as the export's own (they must not be adopted again). */
-export async function confirmedSideRows(ctx: AddonContext): Promise<Set<string>> {
+/**
+ * The Cash ISA rows an earlier import already confirmed as the export's own, which must not be adopted
+ * again: those whose export row the `ledger` holds (an import that failed before saving the ledger
+ * leaves the row confirmed but its deposit unknown, so the same export must adopt it once more), and
+ * those confirmed before 2.8.6, which carry no export id and were recorded in the ledger as always.
+ */
+export async function confirmedSideRows(ctx: AddonContext, ledger: Record<string, string>): Promise<Set<string>> {
   const sides = await jsonStore(ctx.api.storage).get<WrittenSide[]>(SIDES_KEY, []);
-  return new Set(sides.filter((s) => s.row && s.confirmed).map((s) => s.row!));
+  return new Set(sides.filter((s) => s.row && s.confirmed && (!s.exportId || ledger[s.exportId] !== undefined)).map((s) => s.row!));
 }
 
 /**
@@ -172,13 +184,17 @@ export function cashIsaBankRows(accounts: Account[], isa: Account, refs: string[
     (r.currency ?? "").toUpperCase() === currency;
 }
 
-/** Notes that the export has these Cash ISA rows too. Call it with the rows an import adopted. */
-export async function confirmWrittenSides(ctx: AddonContext, rowIds: string[]): Promise<void> {
+/** Notes that the export has these Cash ISA rows too. Call it with the rows an import adopted and the export row (id) each stood for. */
+export async function confirmWrittenSides(ctx: AddonContext, adopted: { row: string; exportId?: string }[]): Promise<void> {
   const store = jsonStore(ctx.api.storage);
   const sides = await store.get<WrittenSide[]>(SIDES_KEY, []);
-  const ids = new Set(rowIds);
-  if (!sides.some((s) => s.row && ids.has(s.row) && !s.confirmed)) return;
-  await store.set(SIDES_KEY, sides.map((s) => (s.row && ids.has(s.row) ? { ...s, confirmed: true } : s)));
+  const by = new Map(adopted.map((a) => [a.row, a.exportId]));
+  const stale = (s: WrittenSide) => s.row && by.has(s.row) && (!s.confirmed || (by.get(s.row) && s.exportId !== by.get(s.row)));
+  if (!sides.some(stale)) return;
+  await store.set(
+    SIDES_KEY,
+    sides.map((s) => (stale(s) ? { ...s, confirmed: true, ...(by.get(s.row!) ? { exportId: by.get(s.row!) } : {}) } : s)),
+  );
 }
 
 /**
@@ -241,7 +257,7 @@ export async function syncBankSides(ctx: AddonContext, isaAccountId: string, ref
       if (side && !evidence.contradicts(side.bank)) {
         const id = side.bank.accountId ?? "";
         if (!rowsOf.has(id)) rowsOf.set(id, ctx.api.activities.getAll(id) as unknown as Promise<MoveRow[]>);
-        if (!(await rowsOf.get(id)!).some((r) => r.id !== side.bank.id && time(r) >= time(p.match))) continue;
+        if (!caughtUp(await rowsOf.get(id)!, side.bank, p.match)) continue;
       }
       pairs.push(p);
     }
@@ -262,13 +278,15 @@ export async function syncBankSides(ctx: AddonContext, isaAccountId: string, ref
       out.failed.push(...res.failed);
     }
     // A removal that stopped after the unlink left our row behind; the bank row is linked with the arrival now.
-    for (const { side, row } of removal.stuck) {
+    for (const { found, error } of removal.stuck) {
+      const { side, row } = found;
       if (!linked.has(side.bank)) continue;
       try {
         await deleteAlone(ctx, row);
         delete side.row;
-        out.cleaned++;
-        cleaned = true;
+        cleaned = true; // our own link was counted in `diverted`; the first error no longer applies
+        const at = out.failed.indexOf(error);
+        if (at >= 0) out.failed.splice(at, 1);
       } catch (err) {
         out.failed.push(`${side.bank}: ${(err as Error).message}`);
       }
@@ -330,15 +348,26 @@ export async function bankLookSignature(
   const confirmed = new Set(sides.filter((s) => s.confirmed).map((s) => s.bank));
   const unconfirmed = new Set(sides.filter((s) => s.row && !s.confirmed).map((s) => s.bank));
   const watch = relevant.filter((r) => !confirmed.has(r.id) && (quotesRef(r.comment, refs) || unconfirmed.has(r.id)));
-  const arrivals =
-    watch.length > 0
-      ? (await Promise.all(accounts.filter(isInvesting).map((a) => moveRows(ctx, a.id)))).flat().filter((a) => watch.some((w) => isMoveMatch(w, a)))
-      : [];
-  // The latest row of any kind in the accounts of those payments: the bank has caught up with an arrival once it holds a later one.
-  const latest: [string, number][] = [];
-  for (const id of new Set(watch.map((r) => r.accountId ?? ""))) {
-    const all = (await ctx.api.activities.getAll(id)) as unknown as MoveRow[];
-    latest.push([id, all.reduce((m, r) => Math.max(m, time(r)), 0)]);
+  const investing =
+    watch.length > 0 ? (await Promise.all(accounts.filter(isInvesting).map((a) => moveRows(ctx, a.id)))).flat() : [];
+  const arrivals = investing.filter((a) => watch.some((w) => isMoveMatch(w, a)));
+  const t212 = trading212Refs(accounts);
+  // Whether the bank has caught up with each arrival (see `caughtUp`): only that, so an unrelated new bank row changes nothing.
+  const bankAll = new Map<string, MoveRow[]>();
+  const arrivalRows: unknown[][] = [];
+  for (const a of arrivals) {
+    let caught = false;
+    for (const w of watch.filter((w) => isMoveMatch(w, a))) {
+      const id = w.accountId ?? "";
+      if (!bankAll.has(id)) bankAll.set(id, (await ctx.api.activities.getAll(id)) as unknown as MoveRow[]);
+      caught ||= caughtUp(bankAll.get(id)!, w, a);
+    }
+    // And the rows that could explain it instead (see `findArrivals`): a new one takes the arrival off limits.
+    const explainers = [
+      ...bankRows.filter((b) => !quotesRef(b.comment, refs) && isTrading212Payee(b.comment, t212) && isMoveMatch(b, a)),
+      ...investing.filter((r) => r.accountId !== a.accountId && isMoveMatch(a, r)),
+    ].map((r) => r.id);
+    arrivalRows.push([...pick(a), caught, explainers.sort()]);
   }
   const isaRows = (await ctx.api.activities.getAll(isaAccountId)) as unknown as MoveRow[];
   const byId = (a: unknown[], b: unknown[]) => String(a[0]).localeCompare(String(b[0]));
@@ -349,8 +378,7 @@ export async function bankLookSignature(
     unmatched,
     bank: relevant.map(pick).sort(byId),
     rows: isaRows.map(pick).sort(byId),
-    arrivals: arrivals.map(pick).sort(byId),
-    latest: latest.sort(),
+    arrivals: arrivalRows.sort(byId),
   });
   const idle =
     relevant.length === 0 && !sides.some((s) => s.row && !s.confirmed) && unmatched.length === 0;
@@ -450,8 +478,8 @@ async function removeSides(
   arrivalOf: Map<string, MoveRow>,
   evidence: Awaited<ReturnType<typeof readExport>>,
   out: BankRefOutcome,
-): Promise<{ changed: boolean; restored: Map<string, MoveRow>; stuck: AssumedSide[] }> {
-  const result = { changed: false, restored: new Map<string, MoveRow>(), stuck: [] as AssumedSide[] };
+): Promise<{ changed: boolean; restored: Map<string, MoveRow>; stuck: { found: AssumedSide; error: string }[] }> {
+  const result = { changed: false, restored: new Map<string, MoveRow>(), stuck: [] as { found: AssumedSide; error: string }[] };
   for (const found of assumed) {
     const { side, row, bank, state } = found;
     const contradicted = evidence.contradicts(bank);
@@ -472,11 +500,17 @@ async function removeSides(
       delete side.row;
       result.changed = true;
     } catch (err) {
-      if (state !== "orphan") result.stuck.push(found);
-      out.failed.push(`${side.bank}: ${(err as Error).message}`); // tried again on the next run
+      const error = `${side.bank}: ${(err as Error).message}`;
+      if (state !== "orphan") result.stuck.push({ found, error });
+      out.failed.push(error); // tried again on the next run
     }
   }
   return result;
+}
+
+/** Whether the bank account holds a row (any type, not `payment` itself) dated from the `arrival` on and not in the future. */
+function caughtUp(rows: MoveRow[], payment: MoveRow, arrival: MoveRow): boolean {
+  return rows.some((r) => r.id !== payment.id && time(r) >= time(arrival) && time(r) <= Date.now());
 }
 
 /** Deletes our row alone. Read again right before: another add-on (its own lock) may have linked it since, and the host would delete the other half too. */

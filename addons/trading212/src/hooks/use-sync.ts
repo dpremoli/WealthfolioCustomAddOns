@@ -1540,11 +1540,17 @@ async function syncConnections(
 
   // Pair each account's deposits and withdrawals with the bank side of the move, one account at a
   // time so two accounts never race for the same bank row.
-  const considered = await cashIsaStepRows(ctx, await ctx.api.accounts.getAll()).catch(() => () => false);
+  // Which bank rows the Cash ISA step looks at; when that cannot be read, nothing is linked in this sync (the next one does).
+  let considered: ((r: MoveRow) => boolean) | null = null;
+  try {
+    considered = await cashIsaStepRows(ctx, await ctx.api.accounts.getAll());
+  } catch {
+    // a nicety on top of the import: it never fails the sync
+  }
   let linkedAny = false;
   for (const r of perAccount) {
     const conn = connections.find((c) => c.id === r.connectionId);
-    if (!conn || conn.needsCredentials || connectionMode(conn) !== "TRANSACTIONS") continue;
+    if (!considered || !conn || conn.needsCredentials || connectionMode(conn) !== "TRANSACTIONS") continue;
     linkedAny = true;
     const note = moveLinkNote("your bank accounts", await linkWithBankAccounts(ctx, r.accountId, considered));
     if (note) r.log.push(note);

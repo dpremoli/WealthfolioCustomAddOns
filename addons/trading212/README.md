@@ -329,8 +329,9 @@ The added side assumes the whole payment reached the Cash ISA, and the export ha
 **If the money went to Invest or your Stocks ISA instead** (your yearly ISA allowance is used up, say,
 so it landed in Invest), the payment is linked to that account's deposit, and any Cash ISA row added
 for it is removed. This happens when that account is synced, or within an hour while Wealthfolio is
-open. If the Cash ISA row was added first, it waits until your bank account holds a row dated after
-the deposit, so that a deposit whose own bank payment has not synced yet cannot take it. Money coming
+open. If a Cash ISA row was already added, the add-on first waits until the bank account the payment
+came from has a row dated after the deposit: until then, the deposit could belong to another payment
+that has not synced yet. Money coming
 back from those accounts works the same way. The account must be connected in **Transactions** mode:
 Holdings mode has no deposit rows.
 
@@ -386,9 +387,10 @@ never a separate fee.
 ## Upgrading to 2.8.6
 
 - **A bank payment to the Cash ISA that landed in Invest or your Stocks ISA is no longer counted twice.**
-  It is linked to the deposit there, and the Cash ISA row added for it is removed. This includes doubles
-  that already exist: they are repaired within an hour while Wealthfolio is open, or at the next sync of
-  that account. Nothing needs doing.
+  It is linked to the deposit there, and the Cash ISA row added for it is removed. Doubles you already
+  have are repaired too, usually within an hour while Wealthfolio is open. The account must be in
+  Transactions mode, and your bank account needs a row dated after the deposit; see
+  [Cash ISA (CSV import)](#cash-isa-csv-import). Nothing to do when you update.
 
 ## Upgrading to 2.8.5
 

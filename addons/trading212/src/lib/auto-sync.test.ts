@@ -123,6 +123,14 @@ describe("startAutoSync scheduler", () => {
     expect(ctx.api.logger.info).toHaveBeenCalledWith(expect.stringContaining("linked 1 bank transfer to a match in Invest or the Stocks ISA instead"));
   });
 
+  it("logs a leftover Cash ISA row that was removed", async () => {
+    vi.mocked(syncCashIsaFromBank).mockResolvedValueOnce({ created: 0, linked: 0, removed: 0, diverted: 0, cleaned: 1, unmatched: [], failed: [] });
+    const ctx = makeCtx({ autoSync: false, connections: [], lastSyncByConn: {} });
+    handle = startAutoSync(ctx);
+    await vi.advanceTimersByTimeAsync(STARTUP_DELAY_MS);
+    expect(ctx.api.logger.info).toHaveBeenCalledWith(expect.stringContaining("removed 1 leftover row"));
+  });
+
   it("still syncs when the Cash ISA step fails", async () => {
     vi.mocked(syncCashIsaFromBank).mockRejectedValueOnce(new Error("locked"));
     const lastSyncByConn = { c1: new Date(2026, 5, 7, 12, 0, 0).toISOString() };

@@ -321,15 +321,11 @@ async function importRows(
   );
   if (rows.length === 0) return { imported: 0, duplicates: 0, linked: 0, unsaved: [], refused: emptyRefused() };
   const existing = await ctx.api.activities.getAll(accountId);
-  const reconciled = reconcileWithLedger(
-    rows,
-    existing,
-    await store.get<ImportLedger>(LEDGER_KEY, {}),
-    accountId,
-  );
+  const savedLedger = await store.get<ImportLedger>(LEDGER_KEY, {});
+  const reconciled = reconcileWithLedger(rows, existing, savedLedger, accountId);
   const { present } = reconciled;
   // A row an earlier export already confirmed is that export's, even though the ledger skips ids in this one: never adopt it twice.
-  const confirmed = await confirmedSideRows(ctx);
+  const confirmed = await confirmedSideRows(ctx, savedLedger);
   const { toImport, adopted, adoptedRows } = adoptUntrackedRows(reconciled.toImport, existing.filter((e) => !confirmed.has(e.id)), reconciled.ledger, accountId, {
     equivalents: { DEPOSIT: ["TRANSFER_IN"], WITHDRAWAL: ["TRANSFER_OUT"] },
     // The two legs of a move can be dated days apart; a transfer made by hand carries one date.
@@ -337,7 +333,7 @@ async function importRows(
   });
   await confirmWrittenSides(
     ctx,
-    adoptedRows.map((r) => r.id),
+    adoptedRows.map((r, i) => ({ row: r.id, exportId: adopted[i]?.id })),
   );
   let imported = 0;
   let unsaved: UnsavedRow[] = [];

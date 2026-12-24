@@ -7,7 +7,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { runSyncAll, useSync, ledgerAhead } from "./hooks/use-sync";
-import { addImportedRefs, fitResult, getImportedRefs } from "./hooks/use-config";
+import { addImportedRefs, fitResult, getImportedRefs, loadLastResults } from "./hooks/use-config";
 import { FakeWealthfolio, STORAGE_CAP_BYTES } from "@wf-addons/kit/testing";
 import { forgetCashIsa, forgetCashIsaLook, setCashIsaRefs, syncCashIsaFromBank } from "./lib/cash-isa";
 import type { SyncResult } from "./types";
@@ -878,6 +878,21 @@ describe("a bank payment quoting the Cash ISA's reference whose money landed in 
     await runSyncAll(host.ctx, {});
     const invest = host.rows("acc-inv").find((r) => r.activityType === "TRANSFER_IN")!;
     expect(host.links).toEqual([[bank.id, invest.id]]);
+  });
+
+  it("reading the accounts for the Cash ISA step failing never fails the sync, and the results are saved", async () => {
+    const { host, pay } = await world();
+    await pay("07:55:00");
+    const getAll = host.ctx.api.accounts.getAll;
+    host.ctx.api.accounts.getAll = async () => {
+      // Only the call the sync itself makes before linking: the first frame outside the kit's wrappers is syncConnections.
+      const caller = (new Error().stack ?? "").split("\n").slice(1).find((l) => !l.includes("addon-kit") && !l.includes("e2e-host.test"));
+      if (caller?.includes("syncConnections")) throw new Error("connection lost");
+      return getAll();
+    };
+    const results = await runSyncAll(host.ctx, {});
+    for (const r of results.perAccount) expect(r.error, r.log.join("\n")).toBeUndefined();
+    expect(await loadLastResults(host.ctx, ["inv"])).toHaveLength(1);
   });
 
   it("the Cash ISA step failing never fails the sync", async () => {

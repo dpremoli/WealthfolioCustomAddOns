@@ -233,7 +233,12 @@ describe("bankRefNote", () => {
     expect(bankRefNote({ ...o, diverted: 2 })).toBe(
       "Cash ISA: linked 2 bank transfers to a match in Invest or the Stocks ISA instead, and removed any Cash ISA row added for them earlier.",
     );
-    expect(bankRefNote({ ...o, diverted: 0, cleaned: 1 }), "a leftover row removed: nothing to say").toBeNull();
+    expect(bankRefNote({ ...o, diverted: 0, cleaned: 1 })).toBe(
+      "Cash ISA: removed 1 leftover row, because its bank transfer is linked to another account.",
+    );
+    expect(bankRefNote({ ...o, diverted: 0, cleaned: 2 })).toBe(
+      "Cash ISA: removed 2 leftover rows, because their bank transfers are linked to another account.",
+    );
   });
 });
 
@@ -309,6 +314,20 @@ describe("the bank step on every portfolio refresh", () => {
     expect(await syncCashIsaFromBank(t.ctx)).toMatchObject({ diverted: 1, failed: [] });
     expect(t.host.rows(ISA)).toEqual([]);
     expect(await syncCashIsaFromBank(t.ctx), "a diversion is not remembered as an unchanged look").toMatchObject({ diverted: 0 });
+  });
+
+  it("a new bank row with no arrival anywhere does not take the lock", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-10-10T12:00:00Z"));
+    const t = await setup();
+    await t.pay(640, "2026-10-09T10:00:00.000Z");
+    await syncCashIsaFromBank(t.ctx);
+    await syncCashIsaFromBank(t.ctx);
+    const writes = countWrites(t);
+    await t.later("2026-10-09T12:00:00.000Z");
+    vi.setSystemTime(new Date("2026-10-10T12:10:00Z"));
+    expect(await syncCashIsaFromBank(t.ctx)).toBeNull();
+    expect(writes).toEqual([]);
   });
 
   it("an Invest row that matches no payment does not take the lock", async () => {
@@ -571,7 +590,9 @@ describe("the money landed in Invest or the Stocks ISA instead of the Cash ISA",
       const link = await convertAndLinkMoves(t.ctx, [t.host.rows(INV)[0] as unknown as MoveRow], [t.host.rows(BANK)[0] as unknown as MoveRow]);
       expect(link.linked).toBe(1);
       expect(t.host.rows(ISA)).toHaveLength(1);
-      expect(await t.sync()).toMatchObject({ diverted: 0, cleaned: 1, failed: [] }); // the diversion was counted when it was linked
+      const done = await t.sync(); // somebody else linked the payment: this run reports the row it removes
+      expect(done).toMatchObject({ diverted: 0, cleaned: 1, failed: [] });
+      expect(bankRefNote(done)).toMatch(/removed 1 leftover row, because its bank transfer is linked to another account/);
       expect(t.host.rows(ISA)).toEqual([]);
       expect(t.host.rows(BANK).find((r) => r.id === bank.id)).toMatchObject({ activityType: "TRANSFER_OUT" });
       expect(t.host.links).toEqual([[bank.id, arrival.id]]);
@@ -670,10 +691,31 @@ describe("the money landed in Invest or the Stocks ISA instead of the Cash ISA",
         }
         return saveMany(req);
       };
-      expect(await t.sync()).toMatchObject({ diverted: 1, cleaned: 1 });
+      // Our own link covers the cleanup (the "linked" line), and the first error is dropped: the second try worked.
+      expect(await t.sync()).toMatchObject({ diverted: 1, cleaned: 0, failed: [] });
       expect(t.host.rows(ISA)).toEqual([]);
       expect(t.host.links).toHaveLength(1);
       expect(await t.sync()).toMatchObject({ diverted: 0, cleaned: 0, failed: [] });
+    });
+
+    it("the second try fails too: the error is kept, and the next run deletes the row", async () => {
+      const t = await setup();
+      await t.pay(640, PAID);
+      await t.sync();
+      await t.arrive(640, LANDED);
+      await t.later("2026-05-20T11:00:00.000Z");
+      const { saveMany } = t.ctx.api.activities;
+      t.ctx.api.activities.saveMany = async (req) => {
+        if (req.deleteIds?.length) throw new Error("locked");
+        return saveMany(req);
+      };
+      const first = await t.sync();
+      expect(first).toMatchObject({ diverted: 1 });
+      expect(first.failed.join()).toMatch(/locked/);
+      expect(t.host.rows(ISA)).toHaveLength(1);
+      t.ctx.api.activities.saveMany = saveMany;
+      expect(await t.sync()).toMatchObject({ cleaned: 1, failed: [] });
+      expect(t.host.rows(ISA)).toEqual([]);
     });
   });
 
@@ -692,6 +734,16 @@ describe("the money landed in Invest or the Stocks ISA instead of the Cash ISA",
       expect(t.host.links).toHaveLength(2);
       expect(t.host.links).toContainEqual([toInvest.id, arrival.id]);
       expect(t.host.links.flat()).toContain(toIsa.id);
+      expect(t.types(ISA)).toEqual(["TRANSFER_IN 640"]);
+    });
+
+    it("a bank row dated far in the future does not count as the bank having caught up", async () => {
+      const t = await setup();
+      await t.pay(640, PAID);
+      await t.sync();
+      await t.arrive(640, LANDED);
+      await t.later("2099-01-01T10:00:00.000Z");
+      expect(await t.sync()).toMatchObject({ diverted: 0, removed: 0 });
       expect(t.types(ISA)).toEqual(["TRANSFER_IN 640"]);
     });
 
@@ -751,6 +803,45 @@ describe("the money landed in Invest or the Stocks ISA instead of the Cash ISA",
       const again = await t.csv(deposit(1, "2026-05-21", 640), deposit(2, "2026-05-23", 640));
       expect(again).toMatchObject({ imported: 0, duplicates: 2 });
       expect(t.types(ISA)).toEqual(["DEPOSIT 640", "TRANSFER_IN 640"]);
+    });
+
+    it("a confirmed side from before this version (no export id) is still not adopted a second time", async () => {
+      const t = await setup();
+      await t.pay(640, "2026-05-21T10:00:00.000Z");
+      await t.sync();
+      await t.csv(deposit(1, "2026-05-21", 640));
+      const key = "t212_cash_isa_bankref_sides";
+      const sides = JSON.parse(t.host.storage.get(key)!) as Record<string, unknown>[];
+      t.host.storage.set(key, JSON.stringify(sides.map(({ exportId: _gone, ...rest }) => rest)));
+      await t.pay(640, "2026-05-23T10:00:00.000Z");
+      await t.sync();
+      await t.arrive(640, "2026-05-23T10:05:00.000Z");
+      await t.later("2026-05-24T10:00:00.000Z");
+      await t.sync();
+      const res = await t.csv(deposit(1, "2026-05-21", 640), deposit(2, "2026-05-23", 640));
+      expect(res).toMatchObject({ imported: 1, duplicates: 1 });
+      expect(t.types(ISA)).toEqual(["DEPOSIT 640", "TRANSFER_IN 640"]);
+    });
+
+    it("the ledger write failing after a side was confirmed: the same CSV again stores the deposit once", async () => {
+      const t = await setup();
+      await t.pay(640, "2026-05-21T10:00:00.000Z");
+      await t.sync();
+      const { set } = t.ctx.api.storage;
+      let failed = false;
+      t.ctx.api.storage.set = async (k: string, v: string) => {
+        if (k === "t212_cash_isa_ledger" && !failed) {
+          failed = true;
+          throw new Error("storage lost");
+        }
+        return set(k, v);
+      };
+      await expect(t.csv(deposit(1, "2026-05-21", 640), interest(1, "2026-06-10"))).rejects.toThrow(/storage lost/);
+      t.ctx.api.storage.set = set;
+      await t.csv(deposit(1, "2026-05-21", 640), interest(1, "2026-06-10"));
+      expect(t.types(ISA)).toEqual(["INTEREST 1.43", "TRANSFER_IN 640"]);
+      await t.csv(deposit(1, "2026-05-21", 640), interest(1, "2026-06-10"));
+      expect(t.types(ISA)).toEqual(["INTEREST 1.43", "TRANSFER_IN 640"]);
     });
 
     it("Monzo's matching with the Cash ISA links nothing", async () => {

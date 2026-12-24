@@ -45,7 +45,9 @@ const modeLabel = (m: T212TrackingMode) => (m === "HOLDINGS" ? "Holdings" : "Tra
 
 export default function DashboardPage({ ctx }: AddonPageProps) {
   const queryClient = useQueryClient();
-  const { isSyncing, results, error, progress, steps, syncAll } = useSync(ctx, { restore: true });
+  const { isSyncing, results, error, errorIsBusy, progress, steps, syncAll } = useSync(ctx, {
+    restore: true,
+  });
   const [migrated, setMigrated] = useState(false);
   const [pendingDrifts, setPendingDrifts] = useState<ModeDrift[]>([]);
 
@@ -180,7 +182,9 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
           </>
         }
       >
-        {error && (
+        {error && errorIsBusy && <Notice tone="info">{error}</Notice>}
+
+        {error && !errorIsBusy && (
           <AlertFeedback variant="error" title="Sync failed">
             {error}
           </AlertFeedback>

@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ActivityImport } from "@wealthfolio/addon-sdk";
 import { FakeWealthfolio } from "@wf-addons/kit/testing";
 import { ActivityImporter } from "../lib/importer";
@@ -1785,5 +1785,78 @@ describe("fundExistingCardRows against the fake host", () => {
     expect(ofType(host, "card", "TRANSFER_OUT")).toHaveLength(1);
     expect(ofType(host, "inv", "TRANSFER_IN")).toHaveLength(1);
     expect(log.join("\n")).toMatch(/Card refunds: deleted 5 rows/);
+  });
+});
+
+describe("useSync — the sync lock", () => {
+  /** A sync held at its first network call until `release()`. */
+  function gated() {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let reached!: () => void;
+    const fetching = new Promise<void>((r) => (reached = r));
+    net(async (url) => {
+      reached();
+      await gate;
+      return routeFetch(url);
+    });
+    return { release, fetching };
+  }
+
+  it("stays busy after the page is left and opened again mid-sync, and shows the result when it ends", async () => {
+    const { ctx } = makeCtx({});
+    const { release, fetching } = gated();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const first = renderHook(() => useSync(ctx as any, { restore: true }));
+    let running!: Promise<void>;
+    act(() => {
+      running = first.result.current.syncAll();
+    });
+    await fetching;
+    expect(first.result.current.isSyncing).toBe(true);
+    first.unmount();
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const second = renderHook(() => useSync(ctx as any, { restore: true }));
+    await act(async () => {});
+    expect(second.result.current.isSyncing, "a fresh mount knows a sync is running").toBe(true);
+
+    release();
+    await act(async () => {
+      await running;
+    });
+    await waitFor(() => expect(second.result.current.isSyncing).toBe(false));
+    // The run's saved per-account results are shown by the page that did not start it.
+    await waitFor(() => expect(second.result.current.results?.totals.imported).toBe(1));
+  });
+
+  it("shows a refused sync as a notice (not a failure), and clears it when the other one ends", async () => {
+    const { ctx } = makeCtx({});
+    const { release, fetching } = gated();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const first = renderHook(() => useSync(ctx as any));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const second = renderHook(() => useSync(ctx as any, { restore: true }));
+    let running!: Promise<void>;
+    act(() => {
+      running = first.result.current.syncAll();
+    });
+    await fetching;
+    await waitFor(() => expect(second.result.current.isSyncing).toBe(true));
+
+    await act(async () => {
+      await second.result.current.syncAll();
+    });
+    expect(second.result.current.error).toMatch(/already running/);
+    expect(second.result.current.errorIsBusy).toBe(true);
+    expect(second.result.current.errorRunStopped, "refused, not stopped").toBe(false);
+    expect(first.result.current.error).toBeNull();
+
+    release();
+    await act(async () => {
+      await running;
+    });
+    await waitFor(() => expect(second.result.current.error).toBeNull());
+    expect(second.result.current.errorIsBusy).toBe(false);
   });
 });

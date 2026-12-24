@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { SyncBusyError } from "@wf-addons/kit";
 import { isDueForBackgroundSync, startAutoSync, type AutoSyncHandle } from "./auto-sync";
 import { runSyncAll } from "../hooks/use-sync";
 import { syncCashIsaFromBank } from "./cash-isa";
@@ -271,5 +272,72 @@ describe("startAutoSync scheduler", () => {
     fire();
     await vi.advanceTimersByTimeAsync(0);
     expect(runSyncAllMock).toHaveBeenCalledTimes(2);
+  });
+  describe("when the sync lock refuses a step", () => {
+    const BUSY_MS = 3 * 60 * 1000;
+    const busy = (retryAfterMs?: number) =>
+      new SyncBusyError("A sync or import is already running in another tab.", retryAfterMs);
+    const dueCtx = () =>
+      makeCtx({ connections: [{ id: "c1" }], lastSyncByConn: { c1: new Date(2026, 5, 7, 12, 0, 0).toISOString() } });
+
+    afterEach(() => {
+      runSyncAllMock.mockReset();
+      runSyncAllMock.mockResolvedValue({ perAccount: [], totals: { imported: 0, duplicates: 0, unresolved: 0 } });
+      vi.mocked(syncCashIsaFromBank).mockReset();
+      vi.mocked(syncCashIsaFromBank).mockResolvedValue(null);
+    });
+
+    it("is not an error, and looks again once after the other claim's lease, never a second time", async () => {
+      runSyncAllMock.mockRejectedValue(busy(BUSY_MS));
+      const ctx = dueCtx();
+      handle = startAutoSync(ctx);
+      await vi.advanceTimersByTimeAsync(STARTUP_DELAY_MS);
+      expect(runSyncAllMock).toHaveBeenCalledTimes(1);
+      expect(ctx.api.logger.error).not.toHaveBeenCalled();
+      expect(ctx.api.logger.info).toHaveBeenCalledWith(expect.stringContaining("already running"));
+
+      await vi.advanceTimersByTimeAsync(BUSY_MS + 5000 - 1);
+      expect(runSyncAllMock, "not before the lease and 5 s").toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runSyncAllMock, "the one look again").toHaveBeenCalledTimes(2);
+
+      // Refused again: no third look is scheduled (the hourly check is far off).
+      await vi.advanceTimersByTimeAsync(10 * BUSY_MS);
+      expect(runSyncAllMock).toHaveBeenCalledTimes(2);
+      expect(ctx.api.logger.error).not.toHaveBeenCalled();
+    });
+
+    it("is cancelled by stop", async () => {
+      runSyncAllMock.mockRejectedValue(busy(BUSY_MS));
+      handle = startAutoSync(dueCtx());
+      await vi.advanceTimersByTimeAsync(STARTUP_DELAY_MS);
+      expect(runSyncAllMock).toHaveBeenCalledTimes(1);
+      handle.stop();
+      await vi.advanceTimersByTimeAsync(2 * BUSY_MS);
+      expect(runSyncAllMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not look again after a refusal by this tab's own flag, or a stop (no retry time)", async () => {
+      runSyncAllMock.mockRejectedValue(busy());
+      const ctx = dueCtx();
+      handle = startAutoSync(ctx);
+      await vi.advanceTimersByTimeAsync(STARTUP_DELAY_MS + 10 * BUSY_MS);
+      expect(runSyncAllMock).toHaveBeenCalledTimes(1);
+      expect(ctx.api.logger.error).not.toHaveBeenCalled();
+    });
+
+    it("treats a refusal of the Cash ISA step the same way: info only, one look again", async () => {
+      vi.mocked(syncCashIsaFromBank).mockRejectedValue(busy(BUSY_MS));
+      const ctx = makeCtx({ connections: [], lastSyncByConn: {} });
+      handle = startAutoSync(ctx);
+      await vi.advanceTimersByTimeAsync(STARTUP_DELAY_MS);
+      expect(syncCashIsaFromBank).toHaveBeenCalledTimes(1);
+      expect(ctx.api.logger.error).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(BUSY_MS + 5000);
+      expect(syncCashIsaFromBank).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(10 * BUSY_MS);
+      expect(syncCashIsaFromBank).toHaveBeenCalledTimes(2);
+      expect(ctx.api.logger.error).not.toHaveBeenCalled();
+    });
   });
 });

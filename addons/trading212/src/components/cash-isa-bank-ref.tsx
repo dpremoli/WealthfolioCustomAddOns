@@ -1,6 +1,7 @@
 import type { AddonContext } from "@wealthfolio/addon-sdk";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlertFeedback, Button, Input, Label } from "@wealthfolio/ui";
+import { SyncBusyError } from "@wf-addons/kit";
 import { Notice, StatusMessage } from "@wf-addons/kit/ui";
 import { useState, type FormEvent } from "react";
 import { CASH_ISA_QUERY_KEY, useCashIsa } from "../hooks/use-cash-isa";
@@ -30,7 +31,16 @@ export function CashIsaBankRef({ ctx }: { ctx: AddonContext }) {
     setMessage(null);
     try {
       await setCashIsaRefs(ctx, refs);
-      const outcome = await syncCashIsaFromBank(ctx);
+      let outcome: Awaited<ReturnType<typeof syncCashIsaFromBank>> = null;
+      try {
+        outcome = await syncCashIsaFromBank(ctx);
+      } catch (err) {
+        if (!(err instanceof SyncBusyError)) throw err;
+        // Saved, but a sync (here or elsewhere) holds the lock: a later check adds the transfers.
+        setMessage({ variant: "success", text: "Saved. A sync is running, so new transfers are added by a later check." });
+        setDraft(null);
+        return;
+      }
       const note = outcome && bankRefNote(outcome);
       setMessage({
         variant: outcome?.failed.length ? "error" : "success",

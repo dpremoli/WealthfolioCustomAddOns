@@ -133,18 +133,6 @@ export function getUnmatchedMoves(ctx: AddonContext): Promise<UnmatchedMove[]> {
   return jsonStore(ctx.api.storage).get<UnmatchedMove[]>(UNMATCHED_KEY, []);
 }
 
-let queue: Promise<unknown> = Promise.resolve();
-
-/**
- * Runs `fn` after every earlier one has finished. A CSV import and a background run both read the
- * Cash ISA's rows and then add to them, so side by side they could each add the same move.
- */
-export function withCashIsaLock<T>(fn: () => Promise<T>): Promise<T> {
-  const next = queue.then(fn, fn);
-  queue = next.catch(() => {});
-  return next;
-}
-
 /** Notes that the export has these Cash ISA rows too. Call it with the rows an import adopted. */
 export async function confirmWrittenSides(ctx: AddonContext, rowIds: string[]): Promise<void> {
   const store = jsonStore(ctx.api.storage);
@@ -163,7 +151,7 @@ export async function confirmWrittenSides(ctx: AddonContext, rowIds: string[]): 
  *
  * Bank moves that are linked, that an unlinked Cash ISA row of the same amount can still match
  * (the CSV got there first), or in another currency are left alone. Safe to repeat; never throws.
- * Call it inside {@link withCashIsaLock}.
+ * Call it under the sync lock (`lib/sync-lock`), with the guarded ctx.
  */
 export async function syncBankSides(ctx: AddonContext, isaAccountId: string, refs: string[]): Promise<BankRefOutcome> {
   const out = none();
@@ -215,6 +203,43 @@ export async function syncBankSides(ctx: AddonContext, isaAccountId: string, ref
     out.failed.push((err as Error).message);
   }
   return out;
+}
+
+/**
+ * What `syncBankSides` would look at, as one string, read with plain reads (no lock needed): the
+ * bank rows quoting a reference (and those a written side belongs to), the Cash ISA's rows, what
+ * is stored about written sides and unmatched moves, and the settings used. `idle` is true when
+ * the look has certainly nothing to do: no bank row quotes a reference, no written side awaits
+ * the export, and nothing is listed as unmatched.
+ */
+export async function bankLookSignature(
+  ctx: AddonContext,
+  isaAccountId: string,
+  refs: string[],
+): Promise<{ signature: string; idle: boolean }> {
+  const store = jsonStore(ctx.api.storage);
+  const sides = await store.get<WrittenSide[]>(SIDES_KEY, []);
+  const unmatched = await store.get<UnmatchedMove[]>(UNMATCHED_KEY, []);
+  const accounts = await ctx.api.accounts.getAll();
+  const isa = accounts.find((a) => a.id === isaAccountId);
+  const banks = accounts.filter((a) => isBankAccount(a, isaAccountId));
+  const sideBanks = new Set(sides.map((s) => s.bank));
+  const pick = (r: MoveRow) => [r.id, r.activityType, r.date, r.amount, r.currency, r.comment];
+  const bankRows = (await Promise.all(banks.map((b) => moveRows(ctx, b.id)))).flat();
+  const relevant = bankRows.filter((r) => quotesRef(r.comment, refs) || sideBanks.has(r.id));
+  const isaRows = (await ctx.api.activities.getAll(isaAccountId)) as unknown as MoveRow[];
+  const byId = (a: unknown[], b: unknown[]) => String(a[0]).localeCompare(String(b[0]));
+  const signature = JSON.stringify({
+    isa: [isaAccountId, isa?.currency ?? null],
+    refs,
+    sides,
+    unmatched,
+    bank: relevant.map(pick).sort(byId),
+    rows: isaRows.map(pick).sort(byId),
+  });
+  const idle =
+    relevant.length === 0 && !sides.some((s) => s.row && !s.confirmed) && unmatched.length === 0;
+  return { signature, idle };
 }
 
 /** What the Cash ISA's own rows (those this add-on did not write as an assumption) say. */

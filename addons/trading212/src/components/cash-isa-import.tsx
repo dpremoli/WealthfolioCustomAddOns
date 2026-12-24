@@ -90,9 +90,13 @@ export function CashIsaImport({ ctx, newAccountName = DEFAULT_CASH_ISA_NAME }: C
     setIsImporting(true);
     setError(null);
     try {
+      // A first-time account is created inside the import, under the lock, so two imports at once
+      // do not each create one.
       const dest =
         known?.id ??
-        (target === NEW_ACCOUNT ? await ensureCashIsaAccount(ctx, parsed.currency, newName) : target);
+        (target === NEW_ACCOUNT
+          ? (locked: AddonContext) => ensureCashIsaAccount(locked, parsed.currency, newName)
+          : target);
       setResult(await importCashIsa(ctx, dest, parsed.activities));
       setFiles([]);
       await Promise.all([

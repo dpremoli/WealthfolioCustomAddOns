@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ActivityImport } from "@wealthfolio/addon-sdk";
+import { SyncBusyError } from "@wf-addons/kit";
 import { FakeWealthfolio } from "@wf-addons/kit/testing";
 import { bankRefNote, getUnmatchedMoves, parseRefs, quotesRef } from "./cash-isa-refs";
-import { forgetCashIsa, getCashIsaState, importCashIsa, parseCashIsaCsv, setCashIsaRefs, syncCashIsaFromBank } from "./cash-isa";
+import { forgetCashIsa, forgetCashIsaLook, getCashIsaState, importCashIsa, parseCashIsaCsv, setCashIsaRefs, syncCashIsaFromBank } from "./cash-isa";
 
 const ISA = "wf-isa";
 const BANK = "wf-bank";
@@ -10,6 +11,7 @@ const REF = "12345678"; // synthetic
 const PAYEE = `Trading 212 | Savings | Ref: ${REF}`;
 
 async function setup(refs = [REF]) {
+  forgetCashIsaLook(); // the memory of the last look is per module, not per host
   const host = new FakeWealthfolio([
     { id: ISA, name: "Cash ISA", accountType: "CASH", currency: "GBP", provider: "trading212-addon", providerAccountId: "t212-cash-isa" },
     { id: BANK, name: "Bank", accountType: "CASH", currency: "GBP" },
@@ -75,12 +77,16 @@ describe("a bank transfer quoting the Cash ISA's reference", () => {
     expect(t.host.links).toHaveLength(1);
   });
 
-  it("pairs two equal transfers on one day one to one, also from overlapping runs", async () => {
+  it("pairs two equal transfers on one day one to one; of two runs at once one runs and one is refused", async () => {
     const t = await setup();
     await t.pay(100, "2026-10-10T09:00:00.000Z");
     await t.pay(100, "2026-10-10T09:00:00.000Z");
-    await Promise.all([t.sync(), t.sync()]);
-    expect(t.host.rows(ISA)).toHaveLength(2);
+    const settled = await Promise.allSettled([t.sync(), t.sync()]);
+    expect(settled.map((s) => s.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const refused = settled.find((s): s is PromiseRejectedResult => s.status === "rejected")!;
+    expect(refused.reason).toBeInstanceOf(SyncBusyError);
+    expect(t.host.rows(ISA), "stored once").toHaveLength(2);
+    expect(t.host.rows(BANK)).toHaveLength(2);
     expect(new Set(t.host.links.flat()).size).toBe(4);
   });
 
@@ -204,5 +210,78 @@ describe("the Cash ISA export has the last word", () => {
 describe("bankRefNote", () => {
   it("says nothing when nothing happened", () => {
     expect(bankRefNote({ created: 0, linked: 0, removed: 0, unmatched: [], failed: [] })).toBeNull();
+  });
+});
+
+describe("the bank step on every portfolio refresh", () => {
+  afterEach(() => vi.useRealTimers());
+
+  /** Counts every storage write and delete (the lock's claim included) from now on. */
+  function countWrites(t: Awaited<ReturnType<typeof setup>>) {
+    const writes: string[] = [];
+    const storage = t.ctx.api.storage;
+    const [set, del] = [storage.set, storage.delete];
+    storage.set = async (k: string, v: string) => (writes.push(`set ${k}`), set(k, v));
+    storage.delete = async (k: string) => (writes.push(`delete ${k}`), del(k));
+    return writes;
+  }
+
+  it("with nothing to do writes nothing at all, not even a claim", async () => {
+    const t = await setup();
+    await t.add(BANK, "WITHDRAWAL", 50, "2026-10-01T09:00:00.000Z", "Landlord | Rent");
+    const writes = countWrites(t);
+    expect(await syncCashIsaFromBank(t.ctx)).toBeNull();
+    expect(await syncCashIsaFromBank(t.ctx)).toBeNull();
+    expect(writes).toEqual([]);
+  });
+
+  it("repeats an unchanged look without the lock, until an hour has passed or something changed", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-10-10T12:00:00Z"));
+    const t = await setup();
+    // Quotes the reference, but in another currency: looked at under the lock, nothing to write.
+    await t.add(BANK, "WITHDRAWAL", 70, "2026-10-03T09:00:00.000Z", PAYEE, "EUR");
+    const writes = countWrites(t);
+    const claims = () => writes.filter((w) => w === "set t212_sync_claim").length;
+
+    expect(await syncCashIsaFromBank(t.ctx)).toMatchObject({ created: 0, failed: [] });
+    expect(claims()).toBe(1);
+    vi.setSystemTime(new Date("2026-10-10T12:59:00Z"));
+    expect(await syncCashIsaFromBank(t.ctx), "unchanged, under an hour").toBeNull();
+    expect(claims()).toBe(1);
+
+    await t.add(BANK, "WITHDRAWAL", 71, "2026-10-04T09:00:00.000Z", PAYEE, "EUR");
+    expect(await syncCashIsaFromBank(t.ctx), "a bank row quoting the reference was added").not.toBeNull();
+    expect(claims()).toBe(2);
+
+    vi.setSystemTime(new Date("2026-10-10T14:00:00Z"));
+    expect(await syncCashIsaFromBank(t.ctx), "an hour later").not.toBeNull();
+    expect(claims()).toBe(3);
+  });
+
+  it("takes the lock at most once an hour for a Cash ISA row that Wealthfolio refuses every time", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-10-10T12:00:00Z"));
+    const t = await setup();
+    await t.pay(750, "2026-05-20T10:00:00.000Z");
+    t.host.policy = (a) => (a.accountId === ISA ? "Preparation failed" : null);
+    const writes = countWrites(t);
+    const claims = () => writes.filter((w) => w === "set t212_sync_claim").length;
+
+    const first = await syncCashIsaFromBank(t.ctx);
+    expect(first?.failed.length).toBeGreaterThan(0);
+    expect(first?.created).toBe(0);
+    expect(claims()).toBe(1);
+
+    for (const minute of [5, 20, 59]) {
+      vi.setSystemTime(new Date(Date.UTC(2026, 9, 10, 12, minute)));
+      expect(await syncCashIsaFromBank(t.ctx)).toBeNull();
+    }
+    expect(claims(), "refreshes within the hour did not lock").toBe(1);
+
+    vi.setSystemTime(new Date("2026-10-10T13:01:00Z"));
+    expect((await syncCashIsaFromBank(t.ctx))?.failed.length).toBeGreaterThan(0);
+    expect(claims()).toBe(2);
+    expect(t.host.rows(ISA)).toEqual([]);
   });
 });

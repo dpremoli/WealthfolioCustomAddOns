@@ -27,11 +27,12 @@ import {
   bankRefNote,
   confirmWrittenSides,
   quotesRef,
+  bankLookSignature,
   syncBankSides,
-  withCashIsaLock,
   type BankRefOutcome,
 } from "./cash-isa-refs";
 import { mapCsvRow, parseCsv } from "./csv";
+import { lock } from "./sync-lock";
 import type { SymbolResolver } from "./symbol-resolver";
 
 /**
@@ -130,15 +131,58 @@ export async function setCashIsaRefs(ctx: AddonContext, refs: string[]): Promise
   await jsonStore(ctx.api.storage).set<CashIsaState>(STATE_KEY, { ...state, refs: refs.length > 0 ? refs : undefined });
 }
 
+/** How long an unchanged look is not repeated. */
+const LOOK_AGAIN_MS = 60 * 60 * 1000;
+/** What the last completed look saw (memory of this tab only), so a refresh that changed nothing costs no lock. */
+let lastLook: { signature: string; at: number } | null = null;
+
+/** Forgets what the last look saw, so the next one is made whatever it would have skipped (tests). */
+export function forgetCashIsaLook(): void {
+  lastLook = null;
+}
+
 /**
  * Adds the Cash ISA's side of the bank moves that quote its reference (see `cash-isa-refs`). Null
- * when there is nothing to do it for: no reference saved, no Cash ISA account, or it was removed.
+ * when there is nothing to do it for: no reference saved, no Cash ISA account, it was removed, or
+ * nothing changed since this tab's last look less than an hour ago.
+ *
+ * Every portfolio refresh in every tab comes here, so the look takes the sync lock only when it
+ * may write: what it would look at (the bank rows quoting the reference, the Cash ISA's rows, the
+ * stored sides and the settings) is read first without the lock and kept in memory as a signature;
+ * an unchanged signature is skipped for an hour, and so is a first look that finds nothing to
+ * write. Otherwise the look runs under the lock and reads everything again there. Rejects with a
+ * `SyncBusyError` when a sync or import holds the lock.
  */
 export async function syncCashIsaFromBank(ctx: AddonContext): Promise<BankRefOutcome | null> {
   const { refs, removed } = await getCashIsaState(ctx);
   if (removed || !refs?.length) return null;
   const { account } = await findCashIsa(ctx, await ctx.api.accounts.getAll());
-  return account ? withCashIsaLock(() => syncBankSides(ctx, account.id, refs)) : null;
+  if (!account) return null;
+
+  let signature: string | null = null;
+  try {
+    const look = await bankLookSignature(ctx, account.id, refs);
+    if (look.idle) return null;
+    signature = look.signature;
+    if (lastLook && lastLook.signature === signature && Date.now() - lastLook.at < LOOK_AGAIN_MS) return null;
+  } catch {
+    // cannot tell: look under the lock
+  }
+
+  const outcome = await lock.run(ctx, async (locked) => {
+    // Re-read under the lock: what was read above may be out of date by now.
+    const state = await getCashIsaState(locked);
+    if (state.removed || !state.refs?.length) return null;
+    const found = await findCashIsa(locked, await locked.api.accounts.getAll());
+    return found.account ? syncBankSides(locked, found.account.id, state.refs) : null;
+  });
+  // Remembered only when the look changed nothing, so the next one sees the result of this one.
+  // A look that fails every time (a row Wealthfolio refuses) is thereby repeated once an hour.
+  lastLook =
+    signature && outcome && outcome.created === 0 && outcome.removed === 0 && outcome.linked === 0
+      ? { signature, at: Date.now() }
+      : null;
+  return outcome;
 }
 
 /** Whether `account` is the Cash account this add-on created for the Cash ISA. */
@@ -229,13 +273,20 @@ export interface CashIsaImportResult {
  *
  * A row the add-on wrote from the bank's side (see `cash-isa-refs`) is taken for the export's own
  * when it has the same amount, and removed again when the export shows something else.
+ *
+ * Runs under the sync lock (`lib/sync-lock`), in this tab and every other, with the guarded ctx; it
+ * rejects with a `SyncBusyError` when a sync or another import runs, or when its claim was lost. A
+ * first-time account is created inside it: pass a function that does so, given the guarded ctx.
+ * `ctx` must be the raw host ctx.
  */
 export function importCashIsa(
   ctx: AddonContext,
-  accountId: string,
+  accountId: string | ((locked: AddonContext) => Promise<string>),
   activities: ActivityImport[],
 ): Promise<CashIsaImportResult> {
-  return withCashIsaLock(() => importRows(ctx, accountId, activities));
+  return lock.run(ctx, async (locked) =>
+    importRows(locked, typeof accountId === "string" ? accountId : await accountId(locked), activities),
+  );
 }
 
 async function importRows(

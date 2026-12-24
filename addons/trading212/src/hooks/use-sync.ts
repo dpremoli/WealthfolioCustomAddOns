@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Account, ActivityImport, AddonContext, SnapshotHoldingInput } from "@wealthfolio/addon-sdk";
 import {
   T212_PROVIDER,
+  SyncBusyError,
   appendStep,
   describeRefused,
   errText,
@@ -49,6 +50,7 @@ import { cardSpendingRules } from "../lib/spending-category";
 import { SymbolResolver, importAssetFields, type ResolveDiag } from "../lib/symbol-resolver";
 import { ActivityImporter, describeRejected, type ImportUnit, type RejectedRow } from "../lib/importer";
 import { RefusedRowsStore } from "../lib/refused";
+import { lock } from "../lib/sync-lock";
 import { CARD_FUNDING_COMMENT, fundingForExisting, isFundingId, orphanFundingLegs, refundTwins, withCardFunding } from "../lib/card-funding";
 import { foldMonthlyInterest } from "../lib/interest";
 import { healPennyRates, type StoredTrade } from "../lib/minor-units";
@@ -108,6 +110,13 @@ interface SyncState {
   isSyncing: boolean;
   results: MultiSyncResult | null;
   error: string | null;
+  /**
+   * `error` is a refusal or a stop by the sync lock (another sync runs, here or elsewhere; or this
+   * one was taken over), not a failure: nothing is wrong, and settings cannot help.
+   */
+  errorIsBusy: boolean;
+  /** `errorIsBusy`, and this hook's own run had started: it was taken over, not merely refused. */
+  errorRunStopped: boolean;
   progress: KitSyncProgress<SyncPhaseId> | null;
   // Live timeline of every `onProgress` step the sync emits. Resets each `syncAll`,
   // appended to as phases land. Drives the activity feed in the dashboard.
@@ -1353,12 +1362,23 @@ export interface RunSyncOptions {
 }
 
 /**
- * Runs a full sync across connections. Framework-agnostic (no React) so it can be
- * driven both by the dashboard's "Sync All" button and by the background auto-sync
- * scheduler. Throws if there are no settings / no connections; individual account
- * failures are captured per-account and don't abort the others.
+ * Runs a full sync across connections, one at a time in any tab or on any device (see
+ * `lib/sync-lock`): a second one rejects with the kit's `SyncBusyError`, as does one whose claim
+ * was taken over midway (even though a per-account error is captured below). Settings,
+ * connections and watermarks are read under the lock. Framework-agnostic (no React) so it can be
+ * driven both by the dashboard's "Sync All" button and by the background auto-sync scheduler.
+ * `ctx` must be the raw host ctx.
  */
-export async function runSyncAll(
+export function runSyncAll(ctx: AddonContext, opts: RunSyncOptions = {}): Promise<MultiSyncResult> {
+  return lock.run(ctx, (locked) => syncConnections(locked, opts));
+}
+
+/**
+ * The sync itself, with the guarded ctx the lock hands over. Throws if there are no settings / no
+ * connections; individual account failures are captured per-account and don't abort the others.
+ * Everything it writes is awaited before it returns: the guarded ctx refuses writes afterwards.
+ */
+async function syncConnections(
   ctx: AddonContext,
   opts: RunSyncOptions = {},
 ): Promise<MultiSyncResult> {
@@ -1419,24 +1439,55 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
     isSyncing: false,
     results: null,
     error: null,
+    errorIsBusy: false,
+    errorRunStopped: false,
     progress: null,
     steps: [],
   });
+  // Also busy while a run started elsewhere (another page of this tab, another tab or this hook
+  // before the dashboard was left and opened again) holds the lock.
+  const busy = useSyncExternalStore(lock.subscribe, lock.isBusy);
+  const ranHere = useRef(false);
+  const wasBusy = useRef(busy);
+
+  // A run started elsewhere in this tab just finished: show its saved results.
+  useEffect(() => {
+    const finished = wasBusy.current && !busy;
+    wasBusy.current = busy;
+    if (!finished || !opts.restore || ranHere.current) return;
+    let unmounted = false;
+    loadSavedView(ctx)
+      .then((view) => {
+        if (unmounted || ranHere.current || !view) return;
+        // Never over a sync of this hook's own, or over the error one just ended with. A refusal
+        // ("another sync is running") is out of date once that run has finished, though.
+        setState((s) =>
+          s.isSyncing || (s.error && (!s.errorIsBusy || s.errorRunStopped))
+            ? s
+            : { ...s, results: view.results, steps: view.steps, error: null, errorIsBusy: false },
+        );
+      })
+      .catch(() => {});
+    return () => {
+      unmounted = true;
+    };
+  }, [busy]);
 
   // With `restore`, the last sync's results, logs and activity feed come back after a reload (or
   // when the dashboard is opened again), unless a sync of this page's own is already showing.
   useEffect(() => {
     if (!opts.restore) return;
     let unmounted = false;
-    (async () => {
-      const ids = (await getConnections(ctx)).map((c) => c.id);
-      const perAccount = await loadLastResults(ctx, ids);
-      if (perAccount.length === 0) return;
-      const steps = (await loadLastSteps(ctx)) as KitSyncStep<SyncPhaseId>[];
-      if (unmounted) return;
-      const results: MultiSyncResult = { perAccount, totals: sumTotals(perAccount) };
-      setState((s) => (s.isSyncing || s.results || s.error ? s : { ...s, results, steps: s.steps.length > 0 ? s.steps : steps }));
-    })().catch(() => {});
+    loadSavedView(ctx)
+      .then((view) => {
+        if (unmounted || !view) return;
+        setState((s) =>
+          s.isSyncing || s.results || s.error
+            ? s
+            : { ...s, results: view.results, steps: s.steps.length > 0 ? s.steps : view.steps },
+        );
+      })
+      .catch(() => {});
     return () => {
       unmounted = true;
     };
@@ -1444,13 +1495,24 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
   }, []);
 
   async function syncAll(confirmedModeSwitches: Set<string> = new Set()) {
-    setState((s) => ({ ...s, isSyncing: true, error: null, progress: null, steps: [] }));
+    ranHere.current = true;
+    setState((s) => ({
+      ...s,
+      isSyncing: true,
+      error: null,
+      errorIsBusy: false,
+      errorRunStopped: false,
+      progress: null,
+      steps: [],
+    }));
     // The same step list the state holds, kept here too so it can be saved when done.
     let steps: KitSyncStep<SyncPhaseId>[] = [];
+    let started = false;
     try {
       const results = await runSyncAll(ctx, {
         confirmedModeSwitches,
         onProgress: ({ accountName, ...p }) => {
+          started = true;
           // The shared activity feed shows messages only, so carry the account in the text.
           const progress = { ...p, message: `${accountName}: ${p.message}` };
           steps = appendStep(steps, progress);
@@ -1462,6 +1524,7 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
         },
       });
       steps = markLastDone(steps);
+      // After the lock, with the outer ctx: only what the dashboard displays.
       await saveLastSteps(ctx, steps);
       // Mark the last step as done so the timeline shows a final check on every node.
       setState((s) => ({
@@ -1469,15 +1532,37 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
         isSyncing: false,
         results,
         error: null,
+        errorIsBusy: false,
+        errorRunStopped: false,
         progress: null,
         steps: markLastDone(s.steps),
       }));
     } catch (err) {
-      setState((s) => ({ ...s, isSyncing: false, progress: null, error: (err as Error).message }));
+      setState((s) => ({
+        ...s,
+        isSyncing: false,
+        progress: null,
+        error: (err as Error).message,
+        errorIsBusy: err instanceof SyncBusyError,
+        errorRunStopped: err instanceof SyncBusyError && started,
+      }));
+    } finally {
+      ranHere.current = false;
     }
   }
 
-  return { ...state, syncAll };
+  return { ...state, isSyncing: state.isSyncing || busy, syncAll };
+}
+
+/** The last sync's saved results and steps, or null when there are none. */
+async function loadSavedView(
+  ctx: AddonContext,
+): Promise<{ results: MultiSyncResult; steps: KitSyncStep<SyncPhaseId>[] } | null> {
+  const ids = (await getConnections(ctx)).map((c) => c.id);
+  const perAccount = await loadLastResults(ctx, ids);
+  if (perAccount.length === 0) return null;
+  const steps = (await loadLastSteps(ctx)) as KitSyncStep<SyncPhaseId>[];
+  return { results: { perAccount, totals: sumTotals(perAccount) }, steps };
 }
 
 /** The totals a multi-account result shows. */

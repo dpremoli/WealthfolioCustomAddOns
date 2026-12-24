@@ -272,6 +272,18 @@ it. Connections flagged `needsCredentials` are never due. Background runs pass a
 (never cleared) until the user confirms in the dashboard. A re-entrancy guard and the
 `autoSync` setting (opt-out, default on, toggled in Settings) gate the whole thing.
 
+### One writer at a time (`lib/sync-lock.ts`)
+
+`lock` is the add-on's one `createSyncLock("t212_sync_claim")` (kit `sync-lock.ts`: a claim in
+add-on storage, which syncs between devices, renewed while it runs, with a guarded ctx that stops
+writing once the claim is lost). `runSyncAll` is `lock.run(ctx, locked => syncConnections(locked, opts))`,
+so settings, connections and watermarks are read under it, and `importCashIsa` (first-time account
+creation included) and the Cash ISA bank step use it too. New writers of activities go through the
+lock, with the guarded ctx it hands over; never take it from inside a locked run, it would refuse
+itself. A refused or stopped run rejects with `SyncBusyError`: the dashboard shows it as a notice
+(`useSync` is also busy while the lock is), `startAutoSync` logs it and looks again once after the
+other claim's lease. Monzo has its own lock and key; the two add-ons do not lock each other out.
+
 ### UI (`pages/`, `components/`)
 
 The two pages render through the kit's shared `PageShell` (Phosphor icon + heading + actions slot) and
@@ -617,7 +629,10 @@ so a later CSV import neither rewrites it nor imports it again. `adoptUntrackedR
 
 `cash-isa-refs.ts` writes the Cash ISA's side of a bank row that quotes a reference saved in
 `CashIsaState.refs`. `startAutoSync` calls it on every trigger (`syncCashIsaFromBank`), and
-`importCashIsa` after its own matching; `withCashIsaLock` keeps the two from running at once.
+`importCashIsa` after its own matching; both run under the sync lock, so never at once. The bank step
+reads first without the lock and keeps in module memory a signature of what it looked at (the bank
+rows quoting the reference, the Cash ISA's rows, the stored sides and the settings): an unchanged
+signature less than an hour old, or a first look with nothing to write, returns without locking.
 
 - Every row it writes is recorded in `t212_cash_isa_bankref_sides` with its bank row, before linking.
   It is an assumption until a CSV row adopts it (`confirmWrittenSides`). A bank row never gets a

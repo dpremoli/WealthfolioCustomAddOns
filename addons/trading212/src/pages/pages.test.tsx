@@ -365,6 +365,41 @@ describe("pages (smoke)", () => {
     expect(screen.getByText(/Cash EUR: Trading 212 1822\.43, Wealthfolio 2400\.95\./)).toBeTruthy();
   });
 
+  it("dashboard: the Sync button stays disabled after leaving the page and coming back mid-sync", async () => {
+    const { ctx, request } = makeCtx({
+      storage: [
+        ["t212_connections", JSON.stringify([{ id: "c1", name: "T212 Invest", keyIdLast4: "1234", accountId: "acc-1", kind: "invest" }])],
+        ["t212_settings", JSON.stringify({ env: "demo" })],
+        ["t212_sync_c1", JSON.stringify({ lastSync: "2026-01-01T00:00:00.000Z", importedRefs: [] })],
+      ],
+      secrets: [["t212_auth_c1", btoa("kid:sec")]],
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let reached!: () => void;
+    const fetching = new Promise<void>((r) => (reached = r));
+    request.mockImplementation(async () => {
+      reached();
+      await gate;
+      return { status: 200, headers: {}, body: JSON.stringify({ items: [], nextPagePath: null }) };
+    });
+
+    const first = renderPage(DashboardPage, ctx);
+    const button = async () => (await screen.findByRole("button", { name: /Sync now|Syncing/ })) as HTMLButtonElement;
+    await waitFor(async () => expect((await button()).disabled).toBe(false));
+    fireEvent.click(await button());
+    await fetching;
+    await waitFor(async () => expect((await button()).disabled).toBe(true));
+    first.unmount();
+
+    renderPage(DashboardPage, ctx);
+    await waitFor(async () => expect((await button()).textContent).toMatch(/Syncing/));
+    expect((await button()).disabled, "a new page knows the sync is still running").toBe(true);
+
+    release();
+    await waitFor(async () => expect((await button()).disabled).toBe(false));
+  });
+
   it("dashboard: no card account card while card extraction is off", async () => {
     const { ctx } = dashboardCtx(false);
     renderPage(DashboardPage, ctx);

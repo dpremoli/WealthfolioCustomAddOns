@@ -1,9 +1,11 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
+import { act, render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AddonContext, AddonRouteLocation } from "@wealthfolio/addon-sdk";
 import DashboardPage from "./dashboard-page";
 import SettingsPage from "./settings-page";
+import { CashIsaImport } from "../components/cash-isa-import";
+import { lock } from "../lib/sync-lock";
 
 function makeCtx(
   opts: { secrets?: [string, string][]; storage?: [string, string][]; accounts?: Record<string, unknown>[] } = {},
@@ -419,6 +421,44 @@ describe("pages (smoke)", () => {
 
     release();
     await waitFor(async () => expect((await button()).disabled).toBe(false));
+  });
+
+  it("cash isa import: the Import button is disabled while a sync holds the lock in this tab, and a refusal is a calm status notice", async () => {
+    const { ctx } = makeCtx();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(
+      <QueryClientProvider client={client}>
+        <CashIsaImport ctx={ctx} />
+      </QueryClientProvider>,
+    );
+    const csv = [
+      "Action,Time (UTC),Notes,ID,Total,Currency (Total)",
+      "Deposit,2026-01-05 09:00:00+00:00,Bank Transfer,9f1c2d3e-0000-4000-8000-000000000001,50.00,GBP",
+    ].join("\n");
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = Object.assign(new File([csv], "isa.csv"), { text: async () => csv }); // jsdom's File has no text()
+    fireEvent.change(input, { target: { files: [file] } });
+    const button = async () => (await screen.findByRole("button", { name: /Import 1 rows/ })) as HTMLButtonElement;
+    await waitFor(async () => expect((await button()).disabled).toBe(false));
+
+    let release!: () => void;
+    let holder!: Promise<void>;
+    act(() => {
+      holder = lock.run(ctx, () => new Promise<void>((r) => (release = r)));
+    });
+    await waitFor(async () => expect((await button()).disabled).toBe(true));
+    await act(async () => {
+      release();
+      await holder;
+    });
+    await waitFor(async () => expect((await button()).disabled).toBe(false));
+
+    // Another tab holds the claim: the click is refused, and the refusal is information.
+    await ctx.api.storage.set("t212_sync_claim", JSON.stringify({ owner: "another-tab", at: Date.now(), n: 1 }));
+    fireEvent.click(await button());
+    const notice = await screen.findByRole("status");
+    expect(notice.textContent).toMatch(/already running in another tab or on another device/);
+    expect(screen.queryByText("Import failed")).toBeNull();
   });
 
   it("dashboard: no card account card while card extraction is off", async () => {

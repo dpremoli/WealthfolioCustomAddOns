@@ -37,7 +37,7 @@ export function CashIsaBankRef({ ctx }: { ctx: AddonContext }) {
       } catch (err) {
         if (!(err instanceof SyncBusyError)) throw err;
         // Saved, but a sync (here or elsewhere) holds the lock: a later check adds the transfers.
-        setMessage({ variant: "success", text: "Saved. A sync is running, so new transfers are added by a later check." });
+        setMessage({ variant: "success", text: "Saved. New transfers will be added automatically later." });
         setDraft(null);
         return;
       }

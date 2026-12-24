@@ -17,9 +17,8 @@ const PHASES: SyncPhase<SyncPhaseId>[] = [
 ];
 
 export default function DashboardPage({ ctx }: AddonPageProps) {
-  const { isSyncing, lastResult, error, errorIsBusy, progress, steps, sync } = useSync(ctx, {
-    restore: true,
-  });
+  const { isSyncing, lastResult, error, errorIsBusy, previousError, progress, steps, sync } =
+    useSync(ctx, { restore: true });
 
   const { data: status } = useQuery({
     queryKey: ["monzo_status", isSyncing],
@@ -53,8 +52,9 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
   const canSync = connected && !isSyncing;
   // Decided from the error text: worth a link to Settings when it is about the connection. A
   // refusal or stop by the sync lock is not about the connection, whatever its wording.
-  const needsSettings =
-    !errorIsBusy && /mapping|settings|reconnect|client|approve|connect/i.test(error ?? "");
+  // A refusal never hides what was on screen: the error from before it stays, with the notice.
+  const failure = errorIsBusy ? previousError : error;
+  const needsSettings = /mapping|settings|reconnect|client|approve|connect/i.test(failure ?? "");
 
   return (
     <PageShell
@@ -82,12 +82,16 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
         </>
       }
     >
-      {error && errorIsBusy && <Notice tone="info">{error}</Notice>}
+      {error && errorIsBusy && (
+        <Notice tone="info" role="status">
+          {error}
+        </Notice>
+      )}
 
-      {error && !errorIsBusy && (
+      {failure && (
         <AlertFeedback variant="error" title="Sync failed">
           <div className="space-y-2">
-            <p>{error}</p>
+            <p>{failure}</p>
             {needsSettings && (
               <Button variant="link" size="sm" className="h-auto px-0" onClick={openSettings}>
                 Open settings
@@ -97,7 +101,7 @@ export default function DashboardPage({ ctx }: AddonPageProps) {
         </AlertFeedback>
       )}
 
-      {autoSyncError && !error && (
+      {autoSyncError && !failure && (
         <Notice tone="warning" title="Automatic sync failed">
           The last automatic sync ({relativeTime(autoSyncError.at)}) failed: {autoSyncError.message}{" "}
           Press Sync now to see the details, or check the connection in Settings.

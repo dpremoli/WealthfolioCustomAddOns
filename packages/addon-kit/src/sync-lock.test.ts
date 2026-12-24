@@ -180,8 +180,9 @@ describe("sync lock", () => {
     const err = (await p) as SyncBusyError;
     expect(err).toBeInstanceOf(SyncBusyError);
     expect(err.message).toBe(
-      "Wealthfolio answered too slowly to make sure that no other sync is running. Try again in a moment."
+      "Not started: Wealthfolio answered too slowly. Try again in a minute."
     );
+    expect(err.reason).toBe("slow");
     expect(err.retryAfterMs).toBeUndefined();
     expect(job).not.toHaveBeenCalled();
     expect(store.state.value).toBeNull();
@@ -325,7 +326,7 @@ describe("sync lock", () => {
     expect(store.calls.filter((c) => c.endsWith(":set")).length).toBe(sets);
     expect(store.state.value).toBe(claim("thief"));
     hold.resolve();
-    await expect(p).rejects.toThrow(/stopped/);
+    await expect(p).rejects.toThrow(/^Stopped partway/);
     expect(store.state.value).toBe(claim("thief"));
   });
 
@@ -372,8 +373,9 @@ describe("sync lock", () => {
     expect(store.state.value).toBe(mine);
     hold.resolve();
     await expect(p).rejects.toBeInstanceOf(SyncBusyError);
-    expect(writes()).toBe(before);
-    expect(store.state.value).toBe(mine);
+    // Nothing was written while it ran on; only the final release (the claim is still ours).
+    expect(writes()).toBe(before + 1);
+    expect(store.state.value).toBeNull();
   });
 
   it("releases its claim only when it is still ours", async () => {
@@ -571,7 +573,7 @@ describe("sync lock guarded ctx", () => {
       const err = await outcome;
       expect(thrown).toBeInstanceOf(SyncBusyError);
       expect(err).toBeInstanceOf(SyncBusyError);
-      expect((err as Error).message).toMatch(/^This sync stopped because it was interrupted/);
+      expect((err as Error).message).toMatch(/^Stopped partway: another tab or device took over/);
       for (const f of [host.import, host.saveMany, host.create]) expect(f).not.toHaveBeenCalled();
       expect(store.calls.filter((c) => c.endsWith(":set")).length).toBe(setsBefore);
       expect(store.state.value).toBe(claim("thief"));
@@ -628,23 +630,124 @@ describe("sync lock guarded ctx", () => {
     await tick(SETTLE);
     const err = (await seen) as Error;
     expect(err).toBeInstanceOf(SyncBusyError);
-    expect(err.message).toMatch(/stopped/);
+    expect(err.message).toMatch(/^Stopped partway/);
   });
 
-  it("passes on the claim check's own storage error and does not call the host", async () => {
+  it("tries a claim read that failed again before the guarded write, and then writes", async () => {
     const store = makeStore();
     const t = store.tab("a");
     const { ctx, host } = hostCtx(t.ctx);
     const p = createSyncLock(KEY).run(ctx, async (locked) => {
+      let failed = false;
       t.hooks.get = () => {
-        throw new Error("read broke");
+        if (failed) return;
+        failed = true;
+        throw new Error("Failed to fetch");
       };
+      await locked.api.activities.import([]);
+      return "done";
+    });
+    await tick(SETTLE);
+    expect(host.import).not.toHaveBeenCalled();
+    await tick(1000);
+    await expect(p).resolves.toBe("done");
+    expect(host.import).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits 1, 2, 4, 8 and 15 s (before the first renewal) between tries of a failing claim read", async () => {
+    const store = makeStore();
+    const t = store.tab("a");
+    const { ctx, host } = hostCtx(t.ctx);
+    const gate = deferred();
+    const p = createSyncLock(KEY).run(ctx, async (locked) => {
+      await gate.promise;
       await locked.api.activities.import([]);
     });
     const seen = p.catch((e: unknown) => e);
     await tick(SETTLE);
-    expect(((await seen) as Error).message).toBe("read broke");
+    let reads = 0;
+    t.hooks.get = () => {
+      reads++;
+      throw new Error("Failed to fetch");
+    };
+    gate.resolve();
+    await tick(0);
+    const at: number[] = [];
+    for (const wait of [1, 2, 4, 8, 15]) {
+      at.push(reads);
+      await tick(wait * 1000 - 1);
+      expect(reads).toBe(at.at(-1));
+      await tick(1);
+      expect(reads).toBe(at.at(-1)! + 1);
+    }
     expect(host.import).not.toHaveBeenCalled();
+    t.hooks.get = undefined;
+    await tick(60_000);
+    await seen;
+  });
+
+  it("marks the claim lost and throws the stopped error when the claim read keeps failing until the lease ends", async () => {
+    const store = makeStore();
+    const t = store.tab("a");
+    const { ctx, host } = hostCtx(t.ctx);
+    const thrown: unknown[] = [];
+    const p = createSyncLock(KEY).run(ctx, async (locked) => {
+      t.hooks.get = () => {
+        throw new Error("Failed to fetch");
+      };
+      try {
+        await locked.api.activities.import([]);
+      } catch (e) {
+        thrown.push(e);
+      }
+      // Once lost, every other guarded call is refused at once, without reading.
+      await locked.api.storage.set(KEY, "x").catch((e: unknown) => thrown.push(e));
+      return "finished";
+    });
+    const seen = p.catch((e: unknown) => e);
+    await tick(SETTLE + LEASE_MS + 30_000);
+    const err = (await seen) as SyncBusyError;
+    expect(thrown).toHaveLength(2);
+    for (const e of [...thrown, err]) {
+      expect(e).toBeInstanceOf(SyncBusyError);
+      expect((e as SyncBusyError).reason).toBe("lost");
+      expect((e as Error).message).toMatch(/^Stopped partway/);
+    }
+    expect(host.import).not.toHaveBeenCalled();
+  });
+
+  it("waits for a renewal in flight before it releases, so a late write leaves no dead claim", async () => {
+    const store = makeStore();
+    const a = store.tab("a");
+    const hold = deferred();
+    const p = createSyncLock(KEY).run(a.ctx, () => hold.promise);
+    await tick(SETTLE);
+    const gate = deferred();
+    a.hooks.set = () => gate.promise;
+    await tick(RENEW_MS);
+    hold.resolve();
+    await tick(0);
+    gate.resolve();
+    await expect(p).resolves.toBeUndefined();
+    expect(store.state.value).toBeNull();
+  });
+
+  it("waits at most 5 s for a renewal that hangs, then releases", async () => {
+    const store = makeStore();
+    const a = store.tab("a");
+    const hold = deferred();
+    const p = createSyncLock(KEY).run(a.ctx, () => hold.promise);
+    await tick(SETTLE);
+    a.hooks.set = () => new Promise<void>(() => {});
+    await tick(RENEW_MS);
+    hold.resolve();
+    let done = false;
+    void p.then(() => (done = true));
+    await tick(4999);
+    expect(done).toBe(false);
+    await tick(1);
+    expect(done).toBe(true);
+    expect(store.calls).toContain("a:delete");
   });
 
   it("writes nothing when the holder's timers stopped for 4 minutes, even if nobody took over", async () => {
@@ -657,7 +760,6 @@ describe("sync lock guarded ctx", () => {
     });
     const seen = p.catch((e: unknown) => e);
     await tick(SETTLE);
-    const mine = store.state.value;
     // The page was frozen: the clock moves, no timer fires.
     vi.setSystemTime(Date.now() + 4 * 60 * 1000);
     const setsBefore = store.calls.filter((c) => c.endsWith(":set")).length;
@@ -665,8 +767,9 @@ describe("sync lock guarded ctx", () => {
     expect(await seen).toBeInstanceOf(SyncBusyError);
     expect(host.import).not.toHaveBeenCalled();
     expect(store.calls.filter((c) => c.endsWith(":set")).length).toBe(setsBefore);
-    expect(store.state.value).toBe(mine);
-    expect(store.calls).not.toContain("a:delete");
+    // Nobody took over: our own dead claim must not refuse the next sync, so it is released.
+    expect(store.state.value).toBeNull();
+    expect(store.calls.filter((c) => c === "a:delete")).toHaveLength(1);
   });
 
   it("renews inline and finishes when the holder's timers stopped for 160 s", async () => {

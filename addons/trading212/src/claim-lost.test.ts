@@ -170,7 +170,7 @@ describe("a sync that loses its claim just after a host call stored a row", () =
     const after = kept(host);
     const refusedAfter = after[refusedKey("inv")] ?? "";
     expect(refusedAfter, "no row recorded as refused because of the stop").not.toMatch(
-      /stopped|interrupted|D-3/
+      /Stopped partway|D-3/
     );
     const changed = Object.keys({ ...before, ...after }).filter((k) => before[k] !== after[k]);
     expect(

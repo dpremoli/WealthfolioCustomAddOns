@@ -144,6 +144,28 @@ describe("CsvImportPage", () => {
     await waitFor(() => expect(controls().map((c) => c.disabled)).toEqual([false, false, false, false, false]));
   });
 
+  it("shows a refusal by another tab as a calm status notice, not a red error", async () => {
+    const { input, storage, importCalls } = renderPage();
+    fireEvent.change(input, { target: { files: [new File([csv(row("tx_n1", "-1.00"))], "current.csv")] } });
+    await screen.findByText("current.csv");
+    await waitFor(() => expect(screen.getAllByRole("option", { name: "Flex" })).toHaveLength(1));
+    fireEvent.change(screen.getByLabelText("Target account for current.csv"), { target: { value: "wf-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Import 1 transaction from 1 file" }));
+    await screen.findByText("1 imported");
+    expect(importCalls).toHaveLength(1);
+
+    // Another tab holds the claim now. The same file again would be a new import, so pick another.
+    storage.set("monzo_sync_claim", JSON.stringify({ owner: "another-tab", at: Date.now(), n: 1 }));
+    fireEvent.change(input, { target: { files: [new File([csv(row("tx_n2", "-2.00"))], "later.csv")] } });
+    await screen.findByText("later.csv");
+    fireEvent.change(screen.getByLabelText("Target account for later.csv"), { target: { value: "wf-1" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Import 2 transactions from 2 files|^Import 1 transaction from 1 file/ }));
+    const notice = await screen.findByRole("status");
+    expect(notice.textContent).toMatch(/already running in another tab or on another device/);
+    expect(notice.className).not.toMatch(/destructive/);
+    expect(importCalls).toHaveLength(1);
+  });
+
   it("imports Flex repayments as a transfer pair into the credit card account, and links them", async () => {
     const { input, activities, links } = renderPage("CREDIT_CARD");
     const repayment = `tx_r1,06/03/2026,10:00:00,Monzo-to-Monzo,Flex,,Transfers,-50.00,GBP,-50.00,GBP,,,,Flex,,50.00,`;

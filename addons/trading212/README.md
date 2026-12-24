@@ -250,11 +250,11 @@ deposits — both land instead of being merged by Wealthfolio's content-hash dup
 check) — so re-syncing never creates duplicates. Use the
 per-account **Reset** button in Settings to force a full re-scan of that account.
 
-Only one sync or Cash ISA import runs at a time, even across tabs and devices: while one is
-running, **Sync now** is disabled, and a second one that tries meanwhile is told a sync is
-already running. After a tab is closed in the middle of a sync, a new one works about 3 minutes
-later. After updating the add-on, reload any Wealthfolio tab that was open, since a tab still on
-the old version ignores the lock.
+- Only one sync or import runs at a time, across tabs and devices. A second one is refused and says so.
+- If a tab was closed during a sync, the next try may be refused. Try again 3 minutes later.
+- After updating the add-on, reload every open Wealthfolio tab.
+
+Within one tab, **Sync now** and the Cash ISA **Import** are disabled while one runs.
 
 ### Rate limits & the 2 MB response cap
 

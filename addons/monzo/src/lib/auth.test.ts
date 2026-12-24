@@ -1,3 +1,4 @@
+import { runExclusive } from "./busy";
 import { describe, expect, it } from "vitest";
 import {
   KEY_AUTHENTICATED_AT,
@@ -210,6 +211,23 @@ describe("disconnect", () => {
     expect(t.storage.has(KEY_EXPIRES_AT)).toBe(false);
     expect(t.secrets.get(SECRET_CLIENT_SECRET)).toBe("mnzconf.sec");
     expect(t.storage.get(KEY_CLIENT_ID)).toBe("oauth2client_abc");
+  });
+
+  it("is refused, and forgets nothing, while a sync or import runs", async () => {
+    const t = await configured();
+    t.secrets.set(SECRET_ACCESS_TOKEN, "a");
+    t.storage.set(KEY_EXPIRES_AT, "5");
+    t.storage.set(KEY_LAST_RESULT, "{}");
+    let release!: () => void;
+    const running = runExclusive(t.ctx, () => new Promise<void>((r) => (release = r)));
+    await expect(disconnect(t.ctx)).rejects.toMatchObject({ name: "SyncBusyError", reason: "tab" });
+    expect(t.secrets.has(SECRET_ACCESS_TOKEN)).toBe(true);
+    expect(t.storage.has(KEY_LAST_RESULT)).toBe(true);
+    expect(t.requests).toHaveLength(0);
+    release();
+    await running;
+    await disconnect(t.ctx);
+    expect(t.secrets.has(SECRET_ACCESS_TOKEN)).toBe(false);
   });
 
   it("forgets when the login happened", async () => {

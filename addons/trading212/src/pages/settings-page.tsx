@@ -16,7 +16,7 @@ import {
 } from "@wealthfolio/ui";
 import { useEffect, useId, useRef, useState } from "react";
 import type { Account, AddonContext } from "@wealthfolio/addon-sdk";
-import { addonRoute, type AddonPageProps } from "@wf-addons/kit";
+import { SyncBusyError, addonRoute, type AddonPageProps } from "@wf-addons/kit";
 import {
   Choice,
   LastSynced,
@@ -42,7 +42,7 @@ import {
   randomId,
   kindLabel,
   removeConnection,
-  resetSyncState,
+  resetConnectionSyncState,
   saveCredentials,
   setSettings,
   verifyCredentials,
@@ -96,6 +96,8 @@ function ConnectionRow({
 }) {
   const queryClient = useQueryClient();
   const [resetDone, setResetDone] = useState(false);
+  // The lock said no to a reset or a removal (a sync or import runs): information, and nothing was done.
+  const [busyNote, setBusyNote] = useState<string | null>(null);
   const [editing, setEditing] = useState(!!conn.needsCredentials);
   const { data: accounts } = useAccounts(ctx);
   const account = linkedAccount(accounts, conn.accountId);
@@ -107,12 +109,27 @@ function ConnectionRow({
   const name = account?.name ?? conn.name;
 
   async function remove() {
-    await removeConnection(ctx, conn.id);
+    setBusyNote(null);
+    try {
+      await removeConnection(ctx, conn.id);
+    } catch (err) {
+      if (!(err instanceof SyncBusyError)) throw err;
+      setBusyNote(err.message);
+      return;
+    }
     onChanged();
   }
 
   async function reset() {
-    await resetSyncState(ctx, conn.id);
+    setBusyNote(null);
+    setResetDone(false);
+    try {
+      await resetConnectionSyncState(ctx, conn.id);
+    } catch (err) {
+      if (!(err instanceof SyncBusyError)) throw err;
+      setBusyNote(err.message);
+      return;
+    }
     // Without explicit invalidation the "Last sync" badge keeps showing the old time
     // because every component reads its own copy of the sync state.
     await queryClient.invalidateQueries({ queryKey: ["t212_sync_state_row", conn.id] });
@@ -210,6 +227,11 @@ function ConnectionRow({
           />
         </div>
       </div>
+      {busyNote && (
+        <Notice tone="info" role="status">
+          {busyNote}
+        </Notice>
+      )}
       {conn.needsCredentials && (
         <AlertFeedback variant="warning" title="Needs a new API key">
           This account was set up with an old single API key, which Trading 212 no longer accepts.

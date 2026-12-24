@@ -6,6 +6,7 @@ import {
   KEY_MAPPING,
   SECRET_ACCESS_TOKEN,
 } from "../constants";
+import { runExclusive } from "../lib/busy";
 import { saveLastSyncView, type LastSyncView } from "../lib/sync";
 import { json, makeCtx, tx } from "../test-utils";
 import { useSync } from "./use-sync";
@@ -235,9 +236,56 @@ describe("useSync", () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 50));
     });
-    expect(result.current.error).toMatch(/stopped/);
+    expect(result.current.error).toMatch(/^Stopped partway/);
     expect(result.current.errorIsBusy).toBe(true);
     expect(result.current.errorRunStopped).toBe(true);
     expect(t.importCalls).toHaveLength(0);
+  });
+
+  it("leaves the steps and result on screen when a run is refused, and the error from before with them", async () => {
+    const t = setup({ fail: true });
+    await saveLastSyncView(t.ctx, saved);
+    const { result } = renderHook(() => useSync(t.ctx, { restore: true }));
+    await waitFor(() => expect(result.current.steps).toEqual(saved.steps));
+    // A failing sync: its error is on screen.
+    await act(async () => {
+      await result.current.sync();
+    });
+    const failure = result.current.error;
+    expect(failure).toBeTruthy();
+    expect(result.current.errorIsBusy).toBe(false);
+    const stepsBefore = result.current.steps;
+    expect(stepsBefore.length).toBeGreaterThan(0);
+
+    // Something else holds the lock now: the next sync is refused and never starts.
+    let release!: () => void;
+    let holder!: Promise<void>;
+    act(() => {
+      holder = runExclusive(t.ctx, () => new Promise<void>((r) => (release = r)));
+    });
+    await waitFor(() => expect(result.current.isSyncing).toBe(true));
+    await act(async () => {
+      await result.current.sync();
+    });
+    expect(result.current.errorIsBusy).toBe(true);
+    expect(result.current.error).toMatch(/already running/);
+    expect(result.current.previousError).toBe(failure);
+    expect(result.current.lastResult).toEqual(saved.result);
+    expect(result.current.steps).toEqual(stepsBefore);
+    release();
+    await act(async () => {
+      await holder;
+    });
+  });
+
+  it("tells a refusal because another tab holds the claim how long to wait", async () => {
+    const t = setup();
+    t.storage.set(CLAIM_KEY, JSON.stringify({ owner: "another-tab", at: Date.now(), n: 1 }));
+    const { result } = renderHook(() => useSync(t.ctx));
+    await act(async () => {
+      await result.current.sync();
+    });
+    expect(result.current.errorIsBusy).toBe(true);
+    expect(result.current.retryAfterMs).toBe(3 * 60 * 1000);
   });
 });

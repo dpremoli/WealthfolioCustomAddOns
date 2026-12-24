@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { FakeWealthfolio } from "@wf-addons/kit/testing";
+import { lock } from "../lib/sync-lock";
 import {
   addConnection,
   addDividendShares,
@@ -16,6 +17,7 @@ import {
   getSyncState,
   migrateV1ToV2,
   removeConnection,
+  resetConnectionSyncState,
   resetSyncState,
   saveCredentials,
   setLastSync,
@@ -85,6 +87,26 @@ describe("connection CRUD (storage layout)", () => {
     expect(w.storage.has("t212_sync_a")).toBe(false);
     expect(w.secrets.has("t212_auth_a")).toBe(false);
     expect(w.accountsCalled()).toBe(false);
+  });
+
+  it("removeConnection and resetConnectionSyncState are refused, and change nothing, while a sync or import runs", async () => {
+    const w = makeCtx();
+    await addConnection(w.ctx, { id: "a", name: "Invest", accountId: "acc-1" });
+    w.storage.set("t212_sync_a", JSON.stringify({ lastSync: "x", importedRefs: ["r"] }));
+    w.secrets.set("t212_auth_a", "Zm9vOmJhcg==");
+    let release!: () => void;
+    const running = lock.run(w.ctx, () => new Promise<void>((r) => (release = r)));
+    await expect(removeConnection(w.ctx, "a")).rejects.toMatchObject({ name: "SyncBusyError", reason: "tab" });
+    await expect(resetConnectionSyncState(w.ctx, "a")).rejects.toMatchObject({ name: "SyncBusyError" });
+    expect((await getConnections(w.ctx)).map((c) => c.id)).toEqual(["a"]);
+    expect(w.storage.has("t212_sync_a")).toBe(true);
+    expect(w.secrets.has("t212_auth_a")).toBe(true);
+    release();
+    await running;
+    await resetConnectionSyncState(w.ctx, "a");
+    expect(w.storage.has("t212_sync_a")).toBe(false);
+    await removeConnection(w.ctx, "a");
+    expect(await getConnections(w.ctx)).toEqual([]);
   });
 
   it("keeps sync state in storage", async () => {

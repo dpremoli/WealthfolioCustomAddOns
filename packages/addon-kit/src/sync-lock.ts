@@ -20,21 +20,29 @@ const DEFAULT_SETTLE_MS = 2000;
 export const SYNC_BUSY_MESSAGE =
   "A sync or import is already running. Wait for it to finish, then try again.";
 const BUSY_ELSEWHERE_MESSAGE =
-  "A sync or import is already running in another tab or on another device. Wait for it to finish, then try again. If that tab was closed, try again in 3 minutes.";
+  "A sync or import is already running in another tab or on another device. Try again in 3 minutes.";
 const LOST_MESSAGE =
-  "This sync stopped because it was interrupted or another tab or device took over. What it had saved is kept; the next sync brings the rest.";
+  "Stopped partway: another tab or device took over, or this one was asleep. What was saved is kept. Run it again to bring in the rest.";
 /** Past this age a guarded write renews the claim first. */
 const INLINE_RENEW_MS = 150 * 1000;
-const TOO_SLOW_MESSAGE =
-  "Wealthfolio answered too slowly to make sure that no other sync is running. Try again in a moment.";
+const TOO_SLOW_MESSAGE = "Not started: Wealthfolio answered too slowly. Try again in a minute.";
+/** Waits between tries of a claim read that failed before a guarded write; the last repeats. */
+const READ_RETRY_WAITS_MS = [1000, 2000, 4000, 8000, 15000, 30000];
+/** The longest a finishing run waits for a renewal still in flight before it releases. */
+const RELEASE_WAIT_MS = 5000;
+
+/** Why the lock said no: this tab is busy, another tab/device holds the claim, storage was too slow, or the claim was lost. */
+export type SyncBusyReason = "tab" | "elsewhere" | "slow" | "lost";
 
 export class SyncBusyError extends Error {
   /** Set only when another tab or device holds the claim. */
   retryAfterMs?: number;
-  constructor(message: string, retryAfterMs?: number) {
+  reason?: SyncBusyReason;
+  constructor(message: string, retryAfterMs?: number, reason?: SyncBusyReason) {
     super(message);
     this.name = "SyncBusyError";
     if (retryAfterMs !== undefined) this.retryAfterMs = retryAfterMs;
+    if (reason !== undefined) this.reason = reason;
   }
 }
 
@@ -140,7 +148,7 @@ export function createSyncLock(storageKey: string): SyncLock {
   };
 
   async function run<T>(ctx: AddonContext, job: (locked: AddonContext) => Promise<T>): Promise<T> {
-    if (inTab) throw new SyncBusyError(SYNC_BUSY_MESSAGE);
+    if (inTab) throw new SyncBusyError(SYNC_BUSY_MESSAGE, undefined, "tab");
     inTab = true;
     notify();
 
@@ -210,7 +218,7 @@ export function createSyncLock(storageKey: string): SyncLock {
       return inflight;
     };
 
-    const lostError = () => new SyncBusyError(LOST_MESSAGE);
+    const lostError = () => new SyncBusyError(LOST_MESSAGE, undefined, "lost");
 
     /** Throws when the claim is known lost or has aged out; no storage read. */
     const checkKnown = () => {
@@ -221,6 +229,24 @@ export function createSyncLock(storageKey: string): SyncLock {
       }
     };
 
+    /**
+     * The claim read before a guarded write. A read that throws is tried again (the wait grows) for
+     * as long as the lease lasts; then `checkKnown` marks the claim lost and throws the stopped
+     * error. The raw read error never reaches the job.
+     */
+    const readClaim = async (): Promise<string | null | undefined> => {
+      for (let i = 0; ; i++) {
+        try {
+          return await storage().get(storageKey);
+        } catch {
+          checkKnown();
+          const wait = READ_RETRY_WAITS_MS[Math.min(i, READ_RETRY_WAITS_MS.length - 1)]!;
+          await new Promise<void>((resolve) => setTimeout(resolve, wait));
+          checkKnown();
+        }
+      }
+    };
+
     /** The full check before a call that must not run without the claim. */
     const checkClaim = async () => {
       checkKnown();
@@ -228,7 +254,7 @@ export function createSyncLock(storageKey: string): SyncLock {
         await renew();
         checkKnown();
       }
-      const raw = await storage().get(storageKey);
+      const raw = await readClaim();
       checkKnown();
       if (!isMine(raw)) {
         markLost();
@@ -274,7 +300,7 @@ export function createSyncLock(storageKey: string): SyncLock {
         const raw = await storage().get(storageKey);
         if (!isFree(raw)) {
           if (!observeDead(raw as string))
-            throw new SyncBusyError(BUSY_ELSEWHERE_MESSAGE, LEASE_MS);
+            throw new SyncBusyError(BUSY_ELSEWHERE_MESSAGE, LEASE_MS, "elsewhere");
         }
         watched = null;
 
@@ -283,7 +309,7 @@ export function createSyncLock(storageKey: string): SyncLock {
         await storage().set(storageKey, claimValue());
         const settle = settleMs();
         if (settle > 0 && elapsedSince(readStart) >= settle)
-          throw new SyncBusyError(TOO_SLOW_MESSAGE);
+          throw new SyncBusyError(TOO_SLOW_MESSAGE, undefined, "slow");
         leaseStart = writeStart;
 
         if (settle > 0) await new Promise<void>((resolve) => setTimeout(resolve, settle));
@@ -291,7 +317,7 @@ export function createSyncLock(storageKey: string): SyncLock {
         if (!isMine(again)) {
           mayOwn = false;
           if (!isFree(again)) observeDead(again as string);
-          throw new SyncBusyError(BUSY_ELSEWHERE_MESSAGE, LEASE_MS);
+          throw new SyncBusyError(BUSY_ELSEWHERE_MESSAGE, LEASE_MS, "elsewhere");
         }
       } catch (err) {
         if (mayOwn) await releaseIfOurs();
@@ -310,9 +336,22 @@ export function createSyncLock(storageKey: string): SyncLock {
       }
       stopped = true;
       stopTimer();
+      // A renewal still in flight may write after the release and leave a dead claim: wait for it,
+      // but not for long.
+      const pending = inflight;
+      if (pending) {
+        let waitTimer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          pending,
+          new Promise<void>((resolve) => (waitTimer = setTimeout(resolve, RELEASE_WAIT_MS))),
+        ]);
+        clearTimeout(waitTimer);
+      }
       if (!lost && expired()) lost = true;
-      if (!lost) await releaseIfOurs();
+      // From here no guarded write can happen. Release whenever the claim is still ours, a lost
+      // lease included (nobody may have taken over): our own dead claim would refuse the next sync.
       ended = true;
+      await releaseIfOurs();
       if (lost) throw lostError();
       if (failed) throw failure;
       return result as T;

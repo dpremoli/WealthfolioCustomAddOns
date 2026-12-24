@@ -641,9 +641,13 @@ export async function loadLastSyncView(ctx: AddonContext): Promise<LastSyncView 
  * and the last result, whose log would describe a watermark that no longer exists.
  */
 export async function resetSyncHistory(ctx: AddonContext): Promise<void> {
-  const store = jsonStore(ctx.api.storage);
-  await store.delete(KEY_LAST_SYNC);
-  await store.delete(KEY_LAST_RESULT);
-  // The rows it holds are as old as the watermark: the next sync is a full one and finds them.
-  await store.delete(KEY_REFUSED);
+  // Under the lock, so a running sync cannot save its watermark over this. Called from the UI only:
+  // inside a locked run it would refuse itself. Rejects with a `SyncBusyError` while one runs.
+  await runExclusive(ctx, async (locked) => {
+    const store = jsonStore(locked.api.storage);
+    await store.delete(KEY_LAST_SYNC);
+    await store.delete(KEY_LAST_RESULT);
+    // The rows it holds are as old as the watermark: the next sync is a full one and finds them.
+    await store.delete(KEY_REFUSED);
+  });
 }

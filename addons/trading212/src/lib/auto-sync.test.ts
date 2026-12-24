@@ -287,6 +287,27 @@ describe("startAutoSync scheduler", () => {
       vi.mocked(syncCashIsaFromBank).mockResolvedValue(null);
     });
 
+    it("logs the too-slow text as an error after three such refusals in a row, and counts again after a sync that ran", async () => {
+      const slow = () =>
+        new SyncBusyError("Not started: Wealthfolio answered too slowly. Try again in a minute.", undefined, "slow");
+      const HOUR = 60 * 60 * 1000;
+      runSyncAllMock
+        .mockRejectedValueOnce(slow())
+        .mockRejectedValueOnce(slow())
+        .mockResolvedValueOnce({ perAccount: [], totals: { imported: 0, duplicates: 0, unresolved: 0 } })
+        .mockRejectedValue(slow());
+      const ctx = dueCtx();
+      handle = startAutoSync(ctx);
+      await vi.advanceTimersByTimeAsync(STARTUP_DELAY_MS + 2 * HOUR);
+      expect(runSyncAllMock).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(2 * HOUR);
+      expect(runSyncAllMock).toHaveBeenCalledTimes(5);
+      expect(ctx.api.logger.error, "two in a row since the sync that ran").not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(HOUR);
+      expect(runSyncAllMock).toHaveBeenCalledTimes(6);
+      expect(ctx.api.logger.error).toHaveBeenCalledWith(expect.stringContaining("answered too slowly"));
+    });
+
     it("is not an error, and looks again once after the other claim's lease, never a second time", async () => {
       runSyncAllMock.mockRejectedValue(busy(BUSY_MS));
       const ctx = dueCtx();

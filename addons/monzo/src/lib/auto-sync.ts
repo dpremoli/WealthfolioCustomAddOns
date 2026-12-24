@@ -77,7 +77,8 @@ export interface AutoSyncHandle {
  * A sync the lock refuses or stops (another tab or device syncs, or took this one over) is not a
  * failure: nothing is stored, no back-off, only an info line. When another tab or device holds the
  * claim, one more check is made just after its lease would run out (in case that tab was closed);
- * that check never schedules another.
+ * that check never schedules another. After three refusals in a row because Wealthfolio answered too
+ * slowly, that text is kept under `monzo_auto_sync_error` like a failure (without the back-off).
  */
 export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
   let stopped = false;
@@ -87,6 +88,12 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
     log: (m) => ctx.api.logger.info(m),
     tick: (t) => void tick(t),
     isStopped: () => stopped,
+    // Wealthfolio keeps answering too slowly: say so on the dashboard (no back-off: the next check tries again).
+    onSlow: (err) =>
+      jsonStore(ctx.api.storage).set(KEY_AUTO_SYNC_ERROR, {
+        at: new Date().toISOString(),
+        message: err.message,
+      }),
   });
 
   async function tick(trigger: string): Promise<void> {
@@ -119,6 +126,7 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
           await saveLastSyncView(locked, { result: r, steps });
         },
       );
+      busyRelook.ok();
       if (result.error) {
         // Wealthfolio did not store some rows: back off, and tell the dashboard.
         notBefore = Date.now() + MIN_SYNC_GAP_MS;

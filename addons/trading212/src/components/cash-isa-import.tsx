@@ -1,8 +1,9 @@
 import type { AddonContext } from "@wealthfolio/addon-sdk";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertFeedback, Badge, Button, Icons, Label } from "@wealthfolio/ui";
-import { useMemo, useRef, useState } from "react";
-import { describeRefused } from "@wf-addons/kit";
+import { useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { SyncBusyError, describeRefused } from "@wf-addons/kit";
+import { Notice } from "@wf-addons/kit/ui";
 import { CASH_ISA_QUERY_KEY, useCashIsa } from "../hooks/use-cash-isa";
 import {
   DEFAULT_CASH_ISA_NAME,
@@ -13,6 +14,7 @@ import {
   type CashIsaImportResult,
   type CashIsaParse,
 } from "../lib/cash-isa";
+import { lock } from "../lib/sync-lock";
 
 /** Picker value for creating the Cash ISA account on the first import. */
 const NEW_ACCOUNT = "__new__";
@@ -43,6 +45,10 @@ export function CashIsaImport({ ctx, newAccountName = DEFAULT_CASH_ISA_NAME }: C
   const [isImporting, setIsImporting] = useState(false);
   const [result, setResult] = useState<CashIsaImportResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The lock said no (a sync or import runs, or this one was taken over): information, not a failure.
+  const [errorIsBusy, setErrorIsBusy] = useState(false);
+  // A sync or import in this tab holds the lock: importing would only be refused.
+  const lockBusy = useSyncExternalStore(lock.subscribe, lock.isBusy);
 
   // Once the Cash ISA has an account, every import goes there; the picker is for the first one.
   const { data: cashIsa } = useCashIsa(ctx);
@@ -89,6 +95,7 @@ export function CashIsaImport({ ctx, newAccountName = DEFAULT_CASH_ISA_NAME }: C
     if (!parsed) return;
     setIsImporting(true);
     setError(null);
+    setErrorIsBusy(false);
     try {
       // A first-time account is created inside the import, under the lock, so two imports at once
       // do not each create one.
@@ -105,6 +112,7 @@ export function CashIsaImport({ ctx, newAccountName = DEFAULT_CASH_ISA_NAME }: C
       ]);
     } catch (err) {
       setError((err as Error).message);
+      setErrorIsBusy(err instanceof SyncBusyError);
     } finally {
       setIsImporting(false);
     }
@@ -220,7 +228,7 @@ export function CashIsaImport({ ctx, newAccountName = DEFAULT_CASH_ISA_NAME }: C
       )}
 
       {parsed && parsed.activities.length > 0 && (
-        <Button onClick={doImport} disabled={isImporting || !cashIsa}>
+        <Button onClick={doImport} disabled={isImporting || lockBusy || !cashIsa}>
           {isImporting ? (
             <>
               <Icons.Spinner size={14} className="me-1 animate-spin" aria-hidden="true" />
@@ -235,7 +243,12 @@ export function CashIsaImport({ ctx, newAccountName = DEFAULT_CASH_ISA_NAME }: C
         </Button>
       )}
 
-      {error && (
+      {error && errorIsBusy && (
+        <Notice tone="info" role="status">
+          {error}
+        </Notice>
+      )}
+      {error && !errorIsBusy && (
         <AlertFeedback variant="error" title="Import failed">
           {error}
         </AlertFeedback>

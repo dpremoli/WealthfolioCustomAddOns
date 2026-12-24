@@ -79,7 +79,7 @@ test("Monzo: two tabs importing one statement at once store each row once", asyn
   ];
   await Promise.all(frames.map((f) => importButton(f).click()));
 
-  const refusal = /already running in another tab|answered too slowly/;
+  const refusal = /already running in another tab or on another device|Not started: Wealthfolio answered too slowly/;
   const outcomes = await Promise.all(
     frames.map(async (f) => {
       const shown = f.getByText(/^5 imported$/).or(f.getByText(refusal));

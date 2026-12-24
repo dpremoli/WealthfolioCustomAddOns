@@ -22,6 +22,10 @@ interface SyncState {
   errorIsBusy: boolean;
   /** `errorIsBusy`, and this hook's own run had started: it was taken over, not merely refused. */
   errorRunStopped: boolean;
+  /** When another tab or device holds the claim: how long until its lease would run out. */
+  retryAfterMs: number | null;
+  /** The error that was on screen when a refusal came: a run that never started changes nothing. */
+  previousError: string | null;
   progress: SyncProgress<SyncPhaseId> | null;
   steps: SyncStep<SyncPhaseId>[];
 }
@@ -39,9 +43,13 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
     error: null,
     errorIsBusy: false,
     errorRunStopped: false,
+    retryAfterMs: null,
+    previousError: null,
     progress: null,
     steps: [],
   });
+  const stateRef = useRef(state);
+  stateRef.current = state;
   const busy = useSyncExternalStore(subscribeBusy, isBusy);
   const live = useSyncExternalStore(subscribeBusy, liveSync);
   const ranHere = useRef(false);
@@ -61,7 +69,7 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
         setState((s) =>
           s.isSyncing || (s.error && (!s.errorIsBusy || s.errorRunStopped))
             ? s
-            : { ...s, lastResult: view.result, steps: view.steps, error: null, errorIsBusy: false }
+            : { ...s, lastResult: view.result, steps: view.steps, error: null, errorIsBusy: false, previousError: null }
         );
       })
       .catch(() => {});
@@ -92,12 +100,15 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
 
   async function sync() {
     ranHere.current = true;
+    const before = stateRef.current;
     setState((s) => ({
       ...s,
       isSyncing: true,
       error: null,
       errorIsBusy: false,
       errorRunStopped: false,
+      retryAfterMs: null,
+      previousError: null,
       progress: null,
       steps: [],
     }));
@@ -121,17 +132,25 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
         error: result.error ?? null,
         errorIsBusy: false,
         errorRunStopped: false,
+        retryAfterMs: null,
+        previousError: null,
         progress: null,
         steps: markLastDone(s.steps),
       }));
     } catch (err) {
+      const busyErr = err instanceof SyncBusyError;
+      // A run that never started (refused) changes nothing: what was on screen stays.
+      const refused = busyErr && !started;
       setState((s) => ({
         ...s,
         isSyncing: false,
         progress: null,
+        steps: refused ? before.steps : s.steps,
         error: (err as Error).message,
-        errorIsBusy: err instanceof SyncBusyError,
-        errorRunStopped: err instanceof SyncBusyError && started,
+        errorIsBusy: busyErr,
+        errorRunStopped: busyErr && started,
+        retryAfterMs: busyErr ? (err.retryAfterMs ?? null) : null,
+        previousError: refused && !before.errorIsBusy ? before.error : null,
       }));
     } finally {
       ranHere.current = false;
@@ -140,7 +159,8 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
 
   // While a run started elsewhere (the automatic sync, another page) is in flight, show that
   // run's progress: the steps held here are an older sync's.
-  const elsewhere = busy && !state.isSyncing;
+  // (A CSV import holding the lock reports nothing: the steps already on screen stay.)
+  const elsewhere = busy && !state.isSyncing && live.steps.length > 0;
   return {
     ...state,
     progress: elsewhere ? live.progress : state.progress,

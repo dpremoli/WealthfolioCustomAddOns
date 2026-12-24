@@ -131,8 +131,8 @@ export async function setCashIsaRefs(ctx: AddonContext, refs: string[]): Promise
   await jsonStore(ctx.api.storage).set<CashIsaState>(STATE_KEY, { ...state, refs: refs.length > 0 ? refs : undefined });
 }
 
-/** How long an unchanged look is not repeated. */
-const LOOK_AGAIN_MS = 60 * 60 * 1000;
+/** How long an unchanged look is not repeated: a little under the hourly check interval, so the check that comes at exactly an hour does look. */
+const LOOK_AGAIN_MS = 55 * 60 * 1000;
 /** What the last completed look saw (memory of this tab only), so a refresh that changed nothing costs no lock. */
 let lastLook: { signature: string; at: number } | null = null;
 

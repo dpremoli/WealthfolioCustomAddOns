@@ -28,7 +28,7 @@ import {
   type LastSyncView,
 } from "./sync";
 import { mapTransactionToActivity } from "./mapper";
-import { BUSY_MESSAGE, isBusy } from "./busy";
+import { BUSY_MESSAGE, isBusy, runExclusive } from "./busy";
 import { importCsvFiles } from "./csv-import";
 
 const MONZO_ACC = "acc_00001";
@@ -289,6 +289,21 @@ describe("runSync watermark", () => {
     expect(sinces.length).toBeGreaterThan(0);
     expect(sinces.every((s) => s !== null)).toBe(true);
     expect(daysAgo(sinces.at(-1)!)).toBeLessThan(90);
+  });
+
+  it("refuses to reset the sync history while a sync or import runs, and resets nothing", async () => {
+    const t = setup([tx()]);
+    t.storage.set(KEY_LAST_SYNC, JSON.stringify("2026-01-01T00:00:00.000Z"));
+    t.storage.set(KEY_LAST_RESULT, "{}");
+    let release!: () => void;
+    const running = runExclusive(t.ctx, () => new Promise<void>((r) => (release = r)));
+    await expect(resetSyncHistory(t.ctx)).rejects.toMatchObject({ name: "SyncBusyError" });
+    expect(t.storage.has(KEY_LAST_SYNC)).toBe(true);
+    expect(t.storage.has(KEY_LAST_RESULT)).toBe(true);
+    release();
+    await running;
+    await resetSyncHistory(t.ctx);
+    expect(t.storage.has(KEY_LAST_SYNC)).toBe(false);
   });
 
   it("logs how far back an incomplete history reached", async () => {

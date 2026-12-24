@@ -8,7 +8,7 @@
 import type { ActivityImport } from "@wealthfolio/addon-sdk";
 import { SyncBusyError, type ImportLedger } from "@wf-addons/kit";
 import { FakeWealthfolio, tallyStored } from "@wf-addons/kit/testing";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   KEY_AUTHENTICATED_AT,
   KEY_EXPIRES_AT,
@@ -214,5 +214,73 @@ describe("a CSV import whose claim is taken before it imports", () => {
     ]);
     expect(out).toMatchObject({ imported: 2, duplicates: 0 });
     expect(tallyStored(host)).toEqual({ rows: 2, duplicateKeys: 0 });
+  });
+});
+
+describe("a sync whose claim read fails before the import", () => {
+  afterEach(() => vi.useRealTimers());
+
+  /** 500 new transactions, and a host whose claim reads fail once `failing()` says so (armed when Monzo is asked). */
+  function fiveHundred() {
+    const { host, list } = setup();
+    const base = Date.now() - 3 * 3_600_000;
+    list.items = Array.from({ length: 500 }, (_, i) =>
+      tx({ created: new Date(base + i * 1000).toISOString(), amount: -(100 + i) })
+    );
+    const gate = { armed: false, failing: () => true, reads: 0 };
+    const getStorage = host.ctx.api.storage.get.bind(host.ctx.api.storage);
+    host.ctx.api.storage.get = async (key: string) => {
+      if (key === CLAIM && gate.armed && gate.failing()) {
+        gate.reads++;
+        throw new Error("Failed to fetch");
+      }
+      return getStorage(key);
+    };
+    list.onFetch = () => {
+      gate.armed = true;
+    };
+    return { host, list, gate };
+  }
+
+  it("tries it again: all 500 are stored, none refused, none dropped", async () => {
+    const { host, gate } = fiveHundred();
+    let failed = false;
+    gate.failing = () => !failed && (failed = true);
+
+    const result = await runSync(host.ctx);
+    expect(gate.reads, "one read failed").toBe(1);
+    expect(result.error).toBeUndefined();
+    expect(result.imported).toBe(500);
+    expect(host.rows()).toHaveLength(500);
+    expect(tallyStored(host)).toEqual({ rows: 500, duplicateKeys: 0 });
+    expect(host.storage.has(KEY_REFUSED), "nothing refused").toBe(false);
+    expect(Object.keys(ledgerOf(host))).toHaveLength(500);
+  });
+
+  it("when it keeps failing until the lease ends: records nothing, and the next sync stores all 500", async () => {
+    vi.useFakeTimers();
+    const { host, gate } = fiveHundred();
+    const before = kept(host);
+    const until = Date.now() + 3 * 60_000;
+    gate.failing = () => Date.now() < until;
+
+    const outcome = runSync(host.ctx).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    const err = await outcome;
+    expect(err).toBeInstanceOf(SyncBusyError);
+    expect((err as SyncBusyError).reason).toBe("lost");
+    expect((err as Error).message).toMatch(/^Stopped partway/);
+    expect(gate.reads).toBeGreaterThan(3);
+    expect(host.rows()).toHaveLength(0);
+    expect(host.importCalls).toHaveLength(0);
+    expect(kept(host), "refused list, ledger and watermark unchanged").toEqual(before);
+    expect(host.storage.has(CLAIM), "its own dead claim is released").toBe(false);
+
+    gate.armed = false;
+    const result = await runSync(host.ctx);
+    expect(result.error).toBeUndefined();
+    expect(host.rows()).toHaveLength(500);
+    expect(tallyStored(host)).toEqual({ rows: 500, duplicateKeys: 0 });
+    expect(host.storage.has(KEY_REFUSED)).toBe(false);
   });
 });

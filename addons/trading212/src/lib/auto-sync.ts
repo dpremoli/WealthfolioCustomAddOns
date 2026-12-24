@@ -68,16 +68,25 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
     log: (m) => ctx.api.logger.info(m),
     tick: (t) => void tick(t),
     isStopped: () => stopped,
+    // Wealthfolio keeps answering too slowly: this add-on has no place on screen for an automatic sync, so log it.
+    onSlow: (err) => ctx.api.logger.error(`[auto-sync] ${err.message}`),
   });
+  // Within one tick: a step the lock refused, and a step that ran under it. A tick with a run and no refusal ends a streak of "too slow".
+  let refusedNow = false;
+  let ranNow = false;
 
   async function cashIsaStep(trigger: string): Promise<void> {
     try {
       const outcome = await syncCashIsaFromBank(ctx);
       if (!outcome) return;
+      ranNow = true;
       if (outcome.created > 0 || outcome.removed > 0) ctx.api.logger.info(`[cash-isa] ${trigger}: ${bankRefNote(outcome)}`);
       else if (outcome.failed.length > 0) ctx.api.logger.warn(`[cash-isa] ${trigger}: ${bankRefNote(outcome)}`);
     } catch (e) {
-      if (busyRelook.handle(trigger, e)) return;
+      if (busyRelook.handle(trigger, e)) {
+        refusedNow = true;
+        return;
+      }
       ctx.api.logger.error(`[cash-isa] ${trigger} failed: ${(e as Error).message}`);
     }
   }
@@ -87,6 +96,8 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
     // Taken before the first await: a trigger that fires while this one is still reading storage
     // must find the guard set. Only the tick that took it reaches the `finally` below.
     running = true;
+    refusedNow = false;
+    ranNow = false;
     try {
       await ensureMigrated(ctx); // v1 → v2 storage layout must be in place before reading
       await cashIsaStep(trigger);
@@ -104,14 +115,20 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
       if (dueIds.size === 0) return;
 
       const result = await runSyncAll(ctx, { onlyConnectionIds: dueIds });
+      ranNow = true;
       const refreshed = result.perAccount.filter((r) => !r.error).length;
       if (refreshed > 0) {
         ctx.api.logger.info(`[auto-sync] ${trigger}: refreshed ${refreshed} account(s).`);
       }
     } catch (e) {
-      if (busyRelook.handle(trigger, e)) return;
+      if (busyRelook.handle(trigger, e)) {
+        refusedNow = true;
+        return;
+      }
+      ranNow = true;
       ctx.api.logger.error(`[auto-sync] ${trigger} failed: ${(e as Error).message}`);
     } finally {
+      if (ranNow && !refusedNow) busyRelook.ok();
       running = false;
     }
   }

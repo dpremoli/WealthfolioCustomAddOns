@@ -221,14 +221,14 @@ describe("startAutoSync", () => {
     const AFTER_LEASE_MS = LEASE_MS + 5000;
 
     it("stores no error, logs no error and does not back off for a sync stopped by a takeover", async () => {
-      runSyncMock.mockRejectedValueOnce(new SyncBusyError("This sync stopped because it was interrupted."));
+      runSyncMock.mockRejectedValueOnce(new SyncBusyError("Stopped partway: another tab or device took over."));
       const t = setup();
       handle = startAutoSync(t.ctx);
       await vi.advanceTimersByTimeAsync(STARTUP_DELAY_MS);
       expect(runSyncMock).toHaveBeenCalledTimes(1);
       expect(t.logger.error).not.toHaveBeenCalled();
       expect(t.storage.has(KEY_AUTO_SYNC_ERROR)).toBe(false);
-      expect(t.logger.info).toHaveBeenCalledWith(expect.stringContaining("stopped"));
+      expect(t.logger.info).toHaveBeenCalledWith(expect.stringContaining("Stopped partway"));
       // No 6 h back-off, and no extra look either (no retryAfterMs): the next hourly check tries again.
       await vi.advanceTimersByTimeAsync(CHECK_INTERVAL_MS - STARTUP_DELAY_MS - 1);
       expect(runSyncMock).toHaveBeenCalledTimes(1);
@@ -278,6 +278,39 @@ describe("startAutoSync", () => {
       await vi.advanceTimersByTimeAsync(CHECK_INTERVAL_MS);
       expect(runSyncMock).toHaveBeenCalledTimes(1);
       expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("shows the too-slow text on the dashboard after three such refusals in a row, without a back-off", async () => {
+      const slow = () =>
+        new SyncBusyError("Not started: Wealthfolio answered too slowly. Try again in a minute.", undefined, "slow");
+      runSyncMock.mockRejectedValue(slow());
+      const t = setup();
+      handle = startAutoSync(t.ctx);
+      await vi.advanceTimersByTimeAsync(STARTUP_DELAY_MS);
+      await vi.advanceTimersByTimeAsync(CHECK_INTERVAL_MS);
+      expect(t.storage.has(KEY_AUTO_SYNC_ERROR), "two refusals: nothing shown yet").toBe(false);
+      await vi.advanceTimersByTimeAsync(CHECK_INTERVAL_MS);
+      expect(runSyncMock).toHaveBeenCalledTimes(3);
+      expect(JSON.parse(t.storage.get(KEY_AUTO_SYNC_ERROR)!).message).toMatch(/^Not started: Wealthfolio answered too slowly/);
+      // No 6 h back-off: the next hourly check goes on trying.
+      await vi.advanceTimersByTimeAsync(CHECK_INTERVAL_MS);
+      expect(runSyncMock).toHaveBeenCalledTimes(4);
+    });
+
+    it("counts too-slow refusals again from zero after a sync that ran", async () => {
+      const slow = () => new SyncBusyError("too slow", undefined, "slow");
+      runSyncMock
+        .mockRejectedValueOnce(slow())
+        .mockRejectedValueOnce(slow())
+        .mockResolvedValueOnce(result)
+        .mockRejectedValue(slow());
+      const t = setup();
+      handle = startAutoSync(t.ctx);
+      await vi.advanceTimersByTimeAsync(STARTUP_DELAY_MS + 2 * CHECK_INTERVAL_MS);
+      expect(runSyncMock).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(2 * CHECK_INTERVAL_MS);
+      expect(runSyncMock).toHaveBeenCalledTimes(5);
+      expect(t.storage.has(KEY_AUTO_SYNC_ERROR), "only two in a row since the sync that ran").toBe(false);
     });
 
     it("still backs off after a real failure", async () => {

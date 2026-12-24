@@ -12,7 +12,14 @@ import {
   Label,
   Switch,
 } from "@wealthfolio/ui";
-import { addonRoute, jsonStore, maskKey, relativeTime, type AddonPageProps } from "@wf-addons/kit";
+import {
+  SyncBusyError,
+  addonRoute,
+  jsonStore,
+  maskKey,
+  relativeTime,
+  type AddonPageProps,
+} from "@wf-addons/kit";
 import {
   LastSynced,
   Notice,
@@ -89,6 +96,11 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
 
   const [autoCreateStatus, setAutoCreateStatus] = useState<string | null>(null);
   const [resetStatus, setResetStatus] = useState<string | null>(null);
+  // The lock said no to a disconnect or a reset (a sync runs): information, and nothing was done.
+  const [disconnectBusy, setDisconnectBusy] = useState<string | null>(null);
+  const [resetBusy, setResetBusy] = useState<string | null>(null);
+  // The first sync after connecting was refused because another tab holds the claim: try once more.
+  const [firstSyncRelooked, setFirstSyncRelooked] = useState(false);
   const [categoryOverrides, setCategoryOverrides] = useState<Record<string, string>>({});
   const [isSavingCategories, setIsSavingCategories] = useState(false);
   const [categoriesSaved, setCategoriesSaved] = useState(false);
@@ -239,6 +251,15 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [firstSyncDue, awaitingApproval, monzoAccounts, savedMapping, firstSync.isSyncing]);
 
+  useEffect(() => {
+    if (firstSync.retryAfterMs === null || firstSyncRelooked) return;
+    const t = setTimeout(() => {
+      setFirstSyncRelooked(true);
+      setFirstSyncDue(true);
+    }, firstSync.retryAfterMs + 5000);
+    return () => clearTimeout(t);
+  }, [firstSync.retryAfterMs, firstSyncRelooked]);
+
   const refreshStatus = () => queryClient.invalidateQueries({ queryKey: ["monzo_settings"] });
 
   async function saveCredentials() {
@@ -306,7 +327,14 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
   }
 
   async function handleDisconnect() {
-    await disconnect(ctx);
+    setDisconnectBusy(null);
+    try {
+      await disconnect(ctx);
+    } catch (err) {
+      if (!(err instanceof SyncBusyError)) throw err;
+      setDisconnectBusy(err.message);
+      return;
+    }
     handledRef.current.clear();
     setAuthUrl(null);
     await refreshStatus();
@@ -337,7 +365,15 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
   }
 
   async function onResetSyncHistory() {
-    await resetSyncHistory(ctx);
+    setResetBusy(null);
+    setResetStatus(null);
+    try {
+      await resetSyncHistory(ctx);
+    } catch (err) {
+      if (!(err instanceof SyncBusyError)) throw err;
+      setResetBusy(err.message);
+      return;
+    }
     queryClient.invalidateQueries({ queryKey: ["monzo_last_run"] });
     setResetStatus(
       "Sync history cleared. The next sync re-fetches the last 90 days (the whole history if you reconnected within the last few minutes); transactions already imported are skipped."
@@ -573,9 +609,15 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
                   </Button>
                 </AlertFeedback>
               )}
-              {firstSync.error && (
+              {firstSync.error && firstSync.errorIsBusy && (
+                <Notice tone="info" role="status">
+                  {firstSync.error}
+                </Notice>
+              )}
+              {(firstSync.errorIsBusy ? firstSync.previousError : firstSync.error) && (
                 <AlertFeedback variant="error" title="First sync failed">
-                  {firstSync.error} Press Sync now on the Monzo page to try again.
+                  {firstSync.errorIsBusy ? firstSync.previousError : firstSync.error} Press Sync now on
+                  the Monzo page to try again.
                 </AlertFeedback>
               )}
               {savedMapping &&
@@ -682,6 +724,11 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
               </div>
             </div>
           )}
+          {disconnectBusy && (
+            <Notice tone="info" role="status">
+              {disconnectBusy}
+            </Notice>
+          )}
           {connectError && (
             <AlertFeedback variant="error" title="Connection failed">
               {connectError}
@@ -748,6 +795,11 @@ export default function SettingsPage({ ctx }: AddonPageProps) {
               }
             />
           </div>
+          {resetBusy && (
+            <Notice tone="info" role="status">
+              {resetBusy}
+            </Notice>
+          )}
           {resetStatus && (
             <AlertFeedback variant="success" title="Done">
               {resetStatus}

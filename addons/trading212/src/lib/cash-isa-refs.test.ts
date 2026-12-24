@@ -235,7 +235,7 @@ describe("the bank step on every portfolio refresh", () => {
     expect(writes).toEqual([]);
   });
 
-  it("repeats an unchanged look without the lock, until an hour has passed or something changed", async () => {
+  it("repeats an unchanged look without the lock, until 55 minutes have passed or something changed", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-10-10T12:00:00Z"));
     const t = await setup();
@@ -246,8 +246,8 @@ describe("the bank step on every portfolio refresh", () => {
 
     expect(await syncCashIsaFromBank(t.ctx)).toMatchObject({ created: 0, failed: [] });
     expect(claims()).toBe(1);
-    vi.setSystemTime(new Date("2026-10-10T12:59:00Z"));
-    expect(await syncCashIsaFromBank(t.ctx), "unchanged, under an hour").toBeNull();
+    vi.setSystemTime(new Date("2026-10-10T12:54:59Z"));
+    expect(await syncCashIsaFromBank(t.ctx), "unchanged, under 55 minutes").toBeNull();
     expect(claims()).toBe(1);
 
     await t.add(BANK, "WITHDRAWAL", 71, "2026-10-04T09:00:00.000Z", PAYEE, "EUR");
@@ -257,6 +257,18 @@ describe("the bank step on every portfolio refresh", () => {
     vi.setSystemTime(new Date("2026-10-10T14:00:00Z"));
     expect(await syncCashIsaFromBank(t.ctx), "an hour later").not.toBeNull();
     expect(claims()).toBe(3);
+  });
+
+  it("looks again at 55 minutes and at exactly 60, so the hourly check never skips it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-10-10T12:00:00Z"));
+    const t = await setup();
+    await t.add(BANK, "WITHDRAWAL", 70, "2026-10-03T09:00:00.000Z", PAYEE, "EUR");
+    expect(await syncCashIsaFromBank(t.ctx)).not.toBeNull();
+    vi.setSystemTime(new Date("2026-10-10T12:55:00Z"));
+    expect(await syncCashIsaFromBank(t.ctx), "55 minutes").not.toBeNull();
+    vi.setSystemTime(new Date("2026-10-10T13:55:00Z"));
+    expect(await syncCashIsaFromBank(t.ctx), "exactly 60 minutes after the last look").not.toBeNull();
   });
 
   it("takes the lock at most once an hour for a Cash ISA row that Wealthfolio refuses every time", async () => {
@@ -273,7 +285,7 @@ describe("the bank step on every portfolio refresh", () => {
     expect(first?.created).toBe(0);
     expect(claims()).toBe(1);
 
-    for (const minute of [5, 20, 59]) {
+    for (const minute of [5, 20, 54]) {
       vi.setSystemTime(new Date(Date.UTC(2026, 9, 10, 12, minute)));
       expect(await syncCashIsaFromBank(t.ctx)).toBeNull();
     }

@@ -57,7 +57,7 @@ import { cardSpendingRules } from "../lib/spending-category";
 import { SymbolResolver, importAssetFields, type ResolveDiag } from "../lib/symbol-resolver";
 import { ActivityImporter, describeRejected, type ImportUnit, type RejectedRow } from "../lib/importer";
 import { RefusedRowsStore } from "../lib/refused";
-import { lock } from "../lib/sync-lock";
+import { endLive, liveSync, lock, publishProgress, startLive, subscribeLive } from "../lib/sync-lock";
 import { CARD_FUNDING_COMMENT, fundingForExisting, isFundingId, orphanFundingLegs, refundTwins, withCardFunding } from "../lib/card-funding";
 import { foldMonthlyInterest } from "../lib/interest";
 import { healPennyRates, type StoredTrade } from "../lib/minor-units";
@@ -124,6 +124,8 @@ interface SyncState {
   errorIsBusy: boolean;
   /** `errorIsBusy`, and this hook's own run had started: it was taken over, not merely refused. */
   errorRunStopped: boolean;
+  /** The error that was on screen when a refusal came: a run that never started changes nothing. */
+  previousError: string | null;
   progress: KitSyncProgress<SyncPhaseId> | null;
   // Live timeline of every `onProgress` step the sync emits. Resets each `syncAll`,
   // appended to as phases land. Drives the activity feed in the dashboard.
@@ -1457,7 +1459,26 @@ export interface RunSyncOptions {
  * `ctx` must be the raw host ctx.
  */
 export function runSyncAll(ctx: AddonContext, opts: RunSyncOptions = {}): Promise<MultiSyncResult> {
-  return lock.run(ctx, (locked) => syncConnections(locked, opts));
+  return lock.run(ctx, async (locked) => {
+    // Every page of this tab can follow this sync (see `liveSync`), not only whoever started it.
+    startLive();
+    try {
+      return await syncConnections(locked, {
+        ...opts,
+        onProgress: (p) => {
+          publishProgress(labelled(p));
+          opts.onProgress?.(p);
+        },
+      });
+    } finally {
+      endLive();
+    }
+  });
+}
+
+/** A progress event as the shared activity feed shows it: messages only, so the account is in the text. */
+function labelled({ accountName, ...p }: SyncProgress): KitSyncProgress<SyncPhaseId> {
+  return { ...p, message: `${accountName}: ${p.message}` };
 }
 
 /**
@@ -1531,12 +1552,17 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
     error: null,
     errorIsBusy: false,
     errorRunStopped: false,
+    previousError: null,
     progress: null,
     steps: [],
   });
+  const stateRef = useRef(state);
+  stateRef.current = state;
   // Also busy while a run started elsewhere (another page of this tab, another tab or this hook
   // before the dashboard was left and opened again) holds the lock.
   const busy = useSyncExternalStore(lock.subscribe, lock.isBusy);
+  // What a sync running elsewhere reports (not an import or the bank step, which hold the lock too).
+  const live = useSyncExternalStore(subscribeLive, liveSync);
   const ranHere = useRef(false);
   const wasBusy = useRef(busy);
 
@@ -1554,7 +1580,7 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
         setState((s) =>
           s.isSyncing || (s.error && (!s.errorIsBusy || s.errorRunStopped))
             ? s
-            : { ...s, results: view.results, steps: view.steps, error: null, errorIsBusy: false },
+            : { ...s, results: view.results, steps: view.steps, error: null, errorIsBusy: false, previousError: null },
         );
       })
       .catch(() => {});
@@ -1586,12 +1612,14 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
 
   async function syncAll(confirmedModeSwitches: Set<string> = new Set()) {
     ranHere.current = true;
+    const before = stateRef.current;
     setState((s) => ({
       ...s,
       isSyncing: true,
       error: null,
       errorIsBusy: false,
       errorRunStopped: false,
+      previousError: null,
       progress: null,
       steps: [],
     }));
@@ -1603,8 +1631,7 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
         confirmedModeSwitches,
         onProgress: ({ accountName, ...p }) => {
           started = true;
-          // The shared activity feed shows messages only, so carry the account in the text.
-          const progress = { ...p, message: `${accountName}: ${p.message}` };
+          const progress = labelled({ accountName, ...p });
           steps = appendStep(steps, progress);
           setState((s) => ({
             ...s,
@@ -1624,24 +1651,40 @@ export function useSync(ctx: AddonContext, opts: { restore?: boolean } = {}) {
         error: null,
         errorIsBusy: false,
         errorRunStopped: false,
+        previousError: null,
         progress: null,
         steps: markLastDone(s.steps),
       }));
     } catch (err) {
+      const busyErr = err instanceof SyncBusyError;
+      // A run that never started (refused) changes nothing: what was on screen stays.
+      const refused = busyErr && !started;
       setState((s) => ({
         ...s,
         isSyncing: false,
         progress: null,
+        steps: refused ? before.steps : s.steps,
         error: (err as Error).message,
-        errorIsBusy: err instanceof SyncBusyError,
-        errorRunStopped: err instanceof SyncBusyError && started,
+        errorIsBusy: busyErr,
+        errorRunStopped: busyErr && started,
+        previousError: refused && !before.errorIsBusy ? before.error : null,
       }));
     } finally {
       ranHere.current = false;
     }
   }
 
-  return { ...state, isSyncing: state.isSyncing || busy, syncAll };
+  // `isBusy` disables the buttons (any sync or import holds the lock in this tab); `isSyncing` is a
+  // sync actually running, here or elsewhere in this tab, and shows that sync's own progress.
+  const elsewhere = live.running && !state.isSyncing;
+  return {
+    ...state,
+    progress: elsewhere ? live.progress : state.progress,
+    steps: elsewhere ? live.steps : state.steps,
+    isSyncing: state.isSyncing || live.running,
+    isBusy: state.isSyncing || busy,
+    syncAll,
+  };
 }
 
 /** The last sync's saved results and steps, or null when there are none. */

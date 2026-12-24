@@ -1549,7 +1549,7 @@ async function syncConnections(
     if (note) r.log.push(note);
   }
   // Then the Cash ISA's bank payments the money of which landed in these accounts instead (we hold the lock).
-  if (linkedAny && cashIsaRefs.length > 0 && perAccount.length > 0) {
+  if (linkedAny && cashIsaRefs.length > 0) {
     try {
       const outcome = await syncCashIsaUnderLock(ctx);
       const note = outcome && bankRefNote(outcome);

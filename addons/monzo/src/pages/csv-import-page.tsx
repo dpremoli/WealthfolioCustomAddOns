@@ -10,8 +10,8 @@ import {
   CardTitle,
   Icons,
 } from "@wealthfolio/ui";
-import { addonRoute, jsonStore, type AddonPageProps } from "@wf-addons/kit";
-import { PageShell } from "@wf-addons/kit/ui";
+import { SyncBusyError, addonRoute, jsonStore, type AddonPageProps } from "@wf-addons/kit";
+import { Notice, PageShell } from "@wf-addons/kit/ui";
 import { ADDON_ID, KEY_CATEGORY_LABELS } from "../constants";
 import { isBusy, subscribeBusy } from "../lib/busy";
 import { filterCsvTransactions, importCsvFiles, type CsvImportOutcome } from "../lib/csv-import";
@@ -72,6 +72,8 @@ export default function CsvImportPage({ ctx }: AddonPageProps) {
   const [importing, setImporting] = useState<string | null>(null);
   const [results, setResults] = useState<FileResult[] | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  // The lock said no (another sync or import runs, or this one was taken over): information, not a failure.
+  const [importBusy, setImportBusy] = useState(false);
   const [notes, setNotes] = useState<string[]>([]);
   // Which account receives the Flex side of repayments: null = the only credit card account.
   const [flexChoice, setFlexChoice] = useState<string | null>(null);
@@ -130,9 +132,11 @@ export default function CsvImportPage({ ctx }: AddonPageProps) {
 
   async function doImport() {
     if (ready.length === 0) return;
+    const [prevResults, prevNotes] = [results, notes];
     setImporting("");
     setResults(null);
     setImportError(null);
+    setImportBusy(false);
     setNotes([]);
     try {
       const newNotes: string[] = [];
@@ -161,6 +165,14 @@ export default function CsvImportPage({ ctx }: AddonPageProps) {
       );
     } catch (err) {
       setImportError((err as Error).message);
+      if (err instanceof SyncBusyError) {
+        setImportBusy(true);
+        // A refusal means nothing started: what was on screen stays.
+        if (err.reason !== "lost") {
+          setResults(prevResults);
+          setNotes(prevNotes);
+        }
+      }
     } finally {
       setImporting(null);
     }
@@ -314,7 +326,14 @@ export default function CsvImportPage({ ctx }: AddonPageProps) {
             </Button>
 
             {importing && <p className="text-sm text-muted-foreground">Importing {importing}</p>}
-            {importError && <p className="text-sm text-destructive">{importError}</p>}
+            {importError &&
+              (importBusy ? (
+                <Notice tone="info" role="status">
+                  {importError}
+                </Notice>
+              ) : (
+                <p className="text-sm text-destructive">{importError}</p>
+              ))}
             {notes.map((n) => (
               <p key={n} className="text-sm text-muted-foreground">
                 {n}

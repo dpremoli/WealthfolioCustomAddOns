@@ -1,5 +1,12 @@
 import type { AddonContext } from "@wealthfolio/addon-sdk";
-import { appendStep, jsonStore, markLastDone, startBackgroundChecks, type SyncStep } from "@wf-addons/kit";
+import {
+  appendStep,
+  createBusyRelook,
+  jsonStore,
+  markLastDone,
+  startBackgroundChecks,
+  type SyncStep,
+} from "@wf-addons/kit";
 import {
   KEY_AUTO_SYNC,
   KEY_AUTO_SYNC_ERROR,
@@ -8,7 +15,7 @@ import {
   KEY_RECHECKED_90_DAYS,
 } from "../constants";
 import type { SyncPhaseId } from "../types";
-import { BUSY_MESSAGE, isBusy } from "./busy";
+import { isBusy } from "./busy";
 import { ensureMigrated } from "./migrate";
 import { runSync, saveLastSyncView } from "./sync";
 
@@ -66,11 +73,30 @@ export interface AutoSyncHandle {
  * instead of retrying every hour (an expired login, or a connection Monzo wants approved in its
  * app, would otherwise be retried all day). The reason is kept under `monzo_auto_sync_error` for
  * the dashboard and settings to show.
+ *
+ * A sync the lock refuses or stops (another tab or device syncs, or took this one over) is not a
+ * failure: nothing is stored, no back-off, only an info line. When another tab or device holds the
+ * claim, one more check is made just after its lease would run out (in case that tab was closed);
+ * that check never schedules another. After three refusals in a row because Wealthfolio answered too
+ * slowly, that text is kept under `monzo_auto_sync_error` like a failure (without the back-off).
  */
 export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
   let stopped = false;
   let running = false;
   let notBefore = 0;
+  const busyRelook = createBusyRelook({
+    log: (m) => ctx.api.logger.info(m),
+    tick: (t) => void tick(t),
+    isStopped: () => stopped,
+    // Wealthfolio keeps answering too slowly: say so on the dashboard (no back-off: the next check tries again).
+    onSlow: () =>
+      jsonStore(ctx.api.storage).set(KEY_AUTO_SYNC_ERROR, {
+        at: new Date().toISOString(),
+        // Without a next step of its own ("try again in a minute"): the next check is automatic.
+        message: "Wealthfolio answered too slowly.",
+        slow: true,
+      }),
+  });
 
   async function tick(trigger: string): Promise<void> {
     if (stopped || running || isBusy() || Date.now() < notBefore) return;
@@ -97,11 +123,12 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
         (p) => {
           steps = appendStep(steps, p);
         },
-        async (r) => {
+        async (r, locked) => {
           steps = markLastDone(steps);
-          await saveLastSyncView(ctx, { result: r, steps });
+          await saveLastSyncView(locked, { result: r, steps });
         },
       );
+      busyRelook.ok();
       if (result.error) {
         // Wealthfolio did not store some rows: back off, and tell the dashboard.
         notBefore = Date.now() + MIN_SYNC_GAP_MS;
@@ -115,8 +142,10 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
       ctx.api.logger.info(`[auto-sync] ${trigger}: ${result.imported} imported.`);
     } catch (err) {
       const message = (err as Error).message;
-      // A manual sync that took the lock in between is not a failure, and needs no back-off.
-      if (message === BUSY_MESSAGE) return;
+      // Another sync (a manual one, or one in another tab or on another device) holds the lock, or
+      // took this one over: not a failure, no stored error, no back-off.
+      if (busyRelook.handle(trigger, err)) return;
+      busyRelook.ok(); // a real failure ends a streak of "too slow"
       notBefore = Date.now() + MIN_SYNC_GAP_MS;
       ctx.api.logger.error(`[auto-sync] ${trigger} failed: ${message}`);
       await store
@@ -134,6 +163,7 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
   return {
     stop: () => {
       stopped = true;
+      busyRelook.cancel();
       checks.stop();
     },
   };
@@ -146,11 +176,11 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
 export async function loadAutoSyncError(
   ctx: AddonContext,
   lastRun: string | null | undefined,
-): Promise<{ at: string; message: string } | null> {
-  const e = await jsonStore(ctx.api.storage).get<{ at?: string; message?: string } | null>(
+): Promise<{ at: string; message: string; slow?: boolean } | null> {
+  const e = await jsonStore(ctx.api.storage).get<{ at?: string; message?: string; slow?: boolean } | null>(
     KEY_AUTO_SYNC_ERROR,
     null,
   );
   if (!e?.at || !e.message) return null;
-  return lastRun && Date.parse(lastRun) >= Date.parse(e.at) ? null : { at: e.at, message: e.message };
+  return lastRun && Date.parse(lastRun) >= Date.parse(e.at) ? null : { at: e.at, message: e.message, ...(e.slow ? { slow: true } : {}) };
 }

@@ -1,5 +1,6 @@
 import type { ActivityImport, AddonContext, ImportActivitiesResult } from "@wealthfolio/addon-sdk";
 import {
+  SyncBusyError,
   contentKey,
   errText,
   isConnectionLost,
@@ -278,6 +279,8 @@ export class ActivityImporter {
     try {
       res = await this.ctx.api.activities.import(sent);
     } catch (e) {
+      // The sync lock stopped this sync: nothing was sent, and no row was refused.
+      if (e instanceof SyncBusyError) throw e;
       // The answer was lost, not the rows: they may be stored. Read the account, and never send them again.
       if (isConnectionLost(e)) {
         return this.settleByReading(sent, [], false, out, `the connection dropped (${errText(e)})`, true);

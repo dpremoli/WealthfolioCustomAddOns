@@ -1,5 +1,5 @@
 import type { AddonContext } from "@wealthfolio/addon-sdk";
-import { startBackgroundChecks } from "@wf-addons/kit";
+import { createBusyRelook, startBackgroundChecks } from "@wf-addons/kit";
 import { ensureMigrated, getConnections, getSettings, getSyncState } from "../hooks/use-config";
 import { runSyncAll } from "../hooks/use-sync";
 import { syncCashIsaFromBank } from "./cash-isa";
@@ -53,20 +53,40 @@ export interface AutoSyncHandle {
  * Every trigger also adds the Cash ISA's side of new bank transfers that quote its reference. That
  * has a switch of its own (saving a reference) and calls no API, so it runs with `autoSync` off too.
  *
+ * A step the sync lock refuses or stops (another sync runs here, in another tab or on another
+ * device, or took this one over) is not a failure: an info line only. When another tab or device
+ * holds the claim, one more check is made just after its lease would run out (in case that tab
+ * was closed); that check never schedules another.
+ *
  * Background runs never confirm a tracking-mode switch, so a drifted account is
  * skipped rather than having its data cleared without the user's say-so.
  */
 export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
   let stopped = false;
   let running = false; // re-entrancy guard so overlapping triggers don't double-sync
+  const busyRelook = createBusyRelook({
+    log: (m) => ctx.api.logger.info(m),
+    tick: (t) => void tick(t),
+    isStopped: () => stopped,
+    // Wealthfolio keeps answering too slowly: this add-on has no place on screen for an automatic sync, so log it.
+    onSlow: (err) => ctx.api.logger.error(`[auto-sync] ${err.message}`),
+  });
+  // Within one tick: a step the lock refused, and a step that ran under it. A tick with a run and no refusal ends a streak of "too slow".
+  let refusedNow = false;
+  let ranNow = false;
 
   async function cashIsaStep(trigger: string): Promise<void> {
     try {
       const outcome = await syncCashIsaFromBank(ctx);
       if (!outcome) return;
+      ranNow = true;
       if (outcome.created > 0 || outcome.removed > 0) ctx.api.logger.info(`[cash-isa] ${trigger}: ${bankRefNote(outcome)}`);
       else if (outcome.failed.length > 0) ctx.api.logger.warn(`[cash-isa] ${trigger}: ${bankRefNote(outcome)}`);
     } catch (e) {
+      if (busyRelook.handle(trigger, e)) {
+        refusedNow = true;
+        return;
+      }
       ctx.api.logger.error(`[cash-isa] ${trigger} failed: ${(e as Error).message}`);
     }
   }
@@ -76,6 +96,8 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
     // Taken before the first await: a trigger that fires while this one is still reading storage
     // must find the guard set. Only the tick that took it reaches the `finally` below.
     running = true;
+    refusedNow = false;
+    ranNow = false;
     try {
       await ensureMigrated(ctx); // v1 → v2 storage layout must be in place before reading
       await cashIsaStep(trigger);
@@ -93,13 +115,20 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
       if (dueIds.size === 0) return;
 
       const result = await runSyncAll(ctx, { onlyConnectionIds: dueIds });
+      ranNow = true;
       const refreshed = result.perAccount.filter((r) => !r.error).length;
       if (refreshed > 0) {
         ctx.api.logger.info(`[auto-sync] ${trigger}: refreshed ${refreshed} account(s).`);
       }
     } catch (e) {
+      if (busyRelook.handle(trigger, e)) {
+        refusedNow = true;
+        return;
+      }
+      ranNow = true;
       ctx.api.logger.error(`[auto-sync] ${trigger} failed: ${(e as Error).message}`);
     } finally {
+      if (ranNow && !refusedNow) busyRelook.ok();
       running = false;
     }
   }
@@ -114,6 +143,7 @@ export function startAutoSync(ctx: AddonContext): AutoSyncHandle {
   return {
     stop: () => {
       stopped = true;
+      busyRelook.cancel();
       checks.stop();
     },
   };

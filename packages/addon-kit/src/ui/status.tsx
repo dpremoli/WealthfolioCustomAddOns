@@ -152,15 +152,18 @@ export function Notice({
   title,
   children,
   className,
+  role,
 }: {
   tone?: keyof typeof NOTICE_CLASSES;
   title?: ReactNode;
   children: ReactNode;
   className?: string;
+  /** `"status"` for a notice that appears after an action, so screen readers say it (politely). */
+  role?: "status";
 }) {
   const Icon = tone === "warning" ? Icons.AlertTriangle : Icons.Info;
   return (
-    <div className={cn("flex items-start gap-2 rounded-md border p-3 text-sm", NOTICE_CLASSES[tone], className)}>
+    <div role={role} className={cn("flex items-start gap-2 rounded-md border p-3 text-sm", NOTICE_CLASSES[tone], className)}>
       <Icon size={16} weight="duotone" aria-hidden="true" className={cn("mt-0.5 shrink-0", tone === "warning" ? "text-warning" : "text-muted-foreground")} />
       <div className="space-y-1">
         {title && <p className="font-medium">{title}</p>}

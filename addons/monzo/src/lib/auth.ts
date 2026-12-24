@@ -1,5 +1,6 @@
 import type { AddonContext } from "@wealthfolio/addon-sdk";
 import { brokeredRequest } from "@wf-addons/kit";
+import { runExclusive } from "./busy";
 import {
   KEY_AUTHENTICATED_AT,
   KEY_CLIENT_ID,
@@ -145,6 +146,13 @@ export async function storeTokens(
  * id/secret/redirect so reconnecting is one click.
  */
 export async function disconnect(ctx: AddonContext): Promise<void> {
+  // Under the lock: it clears the last result, which a running sync would otherwise save again.
+  // Called from the UI only (inside a locked run it would refuse itself); rejects with a
+  // `SyncBusyError` while a sync or import runs.
+  await runExclusive(ctx, (locked) => disconnectLocked(locked));
+}
+
+async function disconnectLocked(ctx: AddonContext): Promise<void> {
   if (await ctx.api.storage.get(KEY_EXPIRES_AT)) {
     try {
       await brokeredRequest(

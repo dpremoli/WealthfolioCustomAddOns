@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
@@ -8,6 +9,7 @@ export function sharedVitestConfig() {
     test: {
       globals: true,
       environment: "jsdom",
+      setupFiles: [fileURLToPath(new URL("./vitest.setup.ts", import.meta.url))],
       include: ["src/**/*.test.{ts,tsx}"],
     },
   });

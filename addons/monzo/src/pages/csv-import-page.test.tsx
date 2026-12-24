@@ -117,7 +117,7 @@ describe("CsvImportPage", () => {
   });
 
   it("locks the controls while a sync or another import is running", async () => {
-    const { input } = renderPage();
+    const { input, ctx } = renderPage();
     choose(input, new File([csv(row("tx_a1", "-1.00"))], "a.csv"));
     await screen.findByText("a.csv");
     await waitFor(() => expect(screen.getAllByRole("option", { name: "Flex" })).toHaveLength(1));
@@ -134,7 +134,7 @@ describe("CsvImportPage", () => {
     let release!: () => void;
     let running!: Promise<void>;
     act(() => {
-      running = runExclusive(() => new Promise<void>((r) => (release = r)));
+      running = runExclusive(ctx, () => new Promise<void>((r) => (release = r)));
     });
     await waitFor(() => expect(controls().map((c) => c.disabled)).toEqual([true, true, true, true, true]));
     await act(async () => {
@@ -142,6 +142,28 @@ describe("CsvImportPage", () => {
       await running;
     });
     await waitFor(() => expect(controls().map((c) => c.disabled)).toEqual([false, false, false, false, false]));
+  });
+
+  it("shows a refusal by another tab as a calm status notice, not a red error", async () => {
+    const { input, storage, importCalls } = renderPage();
+    fireEvent.change(input, { target: { files: [new File([csv(row("tx_n1", "-1.00"))], "current.csv")] } });
+    await screen.findByText("current.csv");
+    await waitFor(() => expect(screen.getAllByRole("option", { name: "Flex" })).toHaveLength(1));
+    fireEvent.change(screen.getByLabelText("Target account for current.csv"), { target: { value: "wf-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Import 1 transaction from 1 file" }));
+    await screen.findByText("1 imported");
+    expect(importCalls).toHaveLength(1);
+
+    // Another tab holds the claim now. The same file again would be a new import, so pick another.
+    storage.set("monzo_sync_claim", JSON.stringify({ owner: "another-tab", at: Date.now(), n: 1 }));
+    fireEvent.change(input, { target: { files: [new File([csv(row("tx_n2", "-2.00"))], "later.csv")] } });
+    await screen.findByText("later.csv");
+    fireEvent.change(screen.getByLabelText("Target account for later.csv"), { target: { value: "wf-1" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Import 2 transactions from 2 files|^Import 1 transaction from 1 file/ }));
+    const notice = await screen.findByRole("status");
+    expect(notice.textContent).toMatch(/already running in another tab or on another device/);
+    expect(notice.className).not.toMatch(/destructive/);
+    expect(importCalls).toHaveLength(1);
   });
 
   it("imports Flex repayments as a transfer pair into the credit card account, and links them", async () => {
